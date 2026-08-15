@@ -26,7 +26,7 @@ def test_temporal_dataset_exposes_unbatched_core_contract_from_index_and_manifes
     assert item.depth_mask.dtype is torch.bool
 
 
-@pytest.mark.skipif(True, reason="NUSCENES_ROOT is not configured; external runtime data is unavailable")
+@pytest.mark.skipif(not __import__("os").environ.get("NUSCENES_ROOT"), reason="NUSCENES_ROOT is not configured; external runtime data is unavailable")
 def test_real_nuscenes_root_contract() -> None:
     pass
 
@@ -58,6 +58,7 @@ def test_raw_tables_yield_only_anchor_with_three_history_and_three_future(tmp_pa
     assert item.images.shape == (3, 6, 3, 16, 16)
     assert item.occupancy_targets.shape == (4, 4, 4)
     assert item.depth_targets.shape == (3, 6, 1, 1)
+    assert item.depth_mask.any()
 
 
 def test_raw_dataset_reports_missing_lidar_token_and_path(tmp_path: Path) -> None:

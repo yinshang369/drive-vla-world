@@ -1,0 +1,9 @@
+.worktrees/
+.superpowers/
+runtime/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+node_modules/
+frontend/dist/

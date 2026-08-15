@@ -66,8 +66,9 @@ def collate_model_batches(items: Sequence[object]) -> ModelBatch:
             else:
                 if len(item.instruction) != size: raise ValueError("batched ModelBatch instruction must contain one value per item")
                 instructions.extend(item.instruction)
+    instruction_value = instructions[0] if len(instructions) == 1 else instructions
     return ModelBatch(CameraBatch(images, intrinsics, extrinsics, timestamps),
-        instructions, torch.stack([item.ego_to_world.cpu() for item in items]) if unbatched else torch.cat([item.ego_to_world.cpu() for item in items]),
+        instruction_value, torch.stack([item.ego_to_world.cpu() for item in items]) if unbatched else torch.cat([item.ego_to_world.cpu() for item in items]),
         ego_speed=cat("ego_speed"), occupancy_targets=cat("occupancy_targets"), occupancy_mask=cat("occupancy_mask"),
         depth_targets=cat("depth_targets"), depth_mask=cat("depth_mask"), waypoint_targets=cat("waypoint_targets"),
         waypoint_mask=cat("waypoint_mask"), collision_targets=cat("collision_targets"),

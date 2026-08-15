@@ -14,3 +14,28 @@ def build_report(results: Mapping[str, Any], *, environment: Mapping[str, Any], 
         lines.append("")
     lines.extend(["## Caveats", "", "Synthetic and nuScenes mini metrics are source-labelled and intentionally never combined."])
     return "\n".join(lines)+"\n"
+
+
+def build_ablation_report(records: list[Mapping[str, Any]], *, environment: Mapping[str, Any]) -> str:
+    """Render every requested ablation without inventing absent provenance."""
+    lines = ["# DriveVLA-World ablation evidence", "", f"Environment: `{dict(environment)}`", ""]
+    for record in records:
+        lines.extend([f"## {record['name']}", "", f"- Source: `{record['source']}`", f"- Status: `{record['status']}`"])
+        fields = (
+            ("Config hash", "config_hash"),
+            ("Checkpoint hash", "checkpoint_hash"),
+            ("Split manifest hash", "split_manifest_hash"),
+            ("Training steps", "training_steps"),
+            ("Evaluated samples", "sample_count"),
+        )
+        for label, key in fields:
+            if key in record:
+                lines.append(f"- {label}: `{record[key]}`")
+        if record.get("reason"):
+            lines.append(f"- Reason: `{record['reason']}`")
+        caveats = record.get("caveats", ())
+        if caveats:
+            lines.append(f"- Caveats: {'; '.join(str(value) for value in caveats)}")
+        lines.append("")
+    lines.extend(["## Shared caveats", "", "Each row is independently trained and evaluated; Synthetic and nuScenes mini evidence is never combined.", "Bounded runs are integration evidence, not benchmark-quality convergence results."])
+    return "\n".join(lines) + "\n"

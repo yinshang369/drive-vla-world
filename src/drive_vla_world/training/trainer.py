@@ -51,12 +51,14 @@ class Trainer:
 
     def _seed(self) -> int:
         seed = int(self.config.get("seed", 7)); random.seed(seed); np.random.seed(seed); torch.manual_seed(seed)
-        workspace = os.environ.get("CUBLAS_WORKSPACE_CONFIG")
-        if torch.cuda.is_initialized() and workspace not in {":4096:8", ":16:8"}:
-            raise RuntimeError("CUDA was initialized without CUBLAS_WORKSPACE_CONFIG; restart with CUBLAS_WORKSPACE_CONFIG=:4096:8 before CUDA initialization")
-        os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
-        torch.use_deterministic_algorithms(True, warn_only=False)
-        if torch.backends.cudnn.is_available(): torch.backends.cudnn.deterministic, torch.backends.cudnn.benchmark = True, False
+        uses_cuda = self.config.get("device", "cuda" if torch.cuda.is_available() else "cpu") != "cpu"
+        if uses_cuda:
+            workspace = os.environ.get("CUBLAS_WORKSPACE_CONFIG")
+            if torch.cuda.is_initialized() and workspace not in {":4096:8", ":16:8"}:
+                raise RuntimeError("CUDA was initialized without CUBLAS_WORKSPACE_CONFIG; restart with CUBLAS_WORKSPACE_CONFIG=:4096:8 before CUDA initialization")
+            os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+            torch.use_deterministic_algorithms(True, warn_only=False)
+            if torch.backends.cudnn.is_available(): torch.backends.cudnn.deterministic, torch.backends.cudnn.benchmark = True, False
         return seed
 
     def _environment(self, seed: int) -> dict[str, Any]:
@@ -100,6 +102,10 @@ class Trainer:
         scaler_factory = getattr(torch.amp, "GradScaler", None)
         scaler = scaler_factory(device.type, enabled=amp) if scaler_factory else torch.cuda.amp.GradScaler(enabled=amp)
         losses: list[float] = []; validation_losses: list[float] = []; components: dict[str, float] = {}; counts: dict[str, int] = {}
+        max_steps = int(self.config.get("max_steps", 0))
+        if max_steps < 0:
+            raise ValueError("max_steps must be non-negative")
+        total_steps = 0
         try:
             for epoch in range(epochs):
                 freeze = epoch < int(self.config.get("freeze_backbone_epochs", 1))
@@ -108,6 +114,8 @@ class Trainer:
                 self.model.train(); optimizer.zero_grad(set_to_none=True)
                 batch_count = 0
                 for index, batch in enumerate(self.train_data):
+                    if max_steps and total_steps >= max_steps:
+                        break
                     batch_count += 1
                     batch = _move(batch, device)
                     with torch.autocast(device_type=device.type, enabled=amp):
@@ -116,8 +124,11 @@ class Trainer:
                     if (index + 1) % accumulation == 0:
                         scaler.unscale_(optimizer); torch.nn.utils.clip_grad_norm_(self.model.parameters(), float(self.config.get("gradient_clip_norm", 1.0))); scaler.step(optimizer); scaler.update(); optimizer.zero_grad(set_to_none=True)
                     losses.append(float(report.total.detach().cpu())); components = {key: float(value.detach().cpu()) for key, value in report.components.items()}; counts = dict(report.valid_counts)
+                    total_steps += 1
                 if not batch_count:
-                    raise ValueError("train_data is empty")
+                    if total_steps == 0:
+                        raise ValueError("train_data is empty")
+                    break
                 if batch_count % accumulation:
                     scaler.unscale_(optimizer); torch.nn.utils.clip_grad_norm_(self.model.parameters(), float(self.config.get("gradient_clip_norm", 1.0))); scaler.step(optimizer); scaler.update(); optimizer.zero_grad(set_to_none=True)
                 scheduler.step()
@@ -130,7 +141,9 @@ class Trainer:
                                 values.append(float(self.loss_fn(self.model(batch), batch, self.config.get("loss_weights")).total.detach().cpu()))
                     if values:
                         validation_losses.append(sum(values) / len(values))
+                if max_steps and total_steps >= max_steps:
+                    break
         except KeyboardInterrupt:
             save_checkpoint(run.path / "interrupted.pt", self.model, self.config, epoch=epoch, optimizer=optimizer, scheduler=scheduler); raise
         save_checkpoint(run.path / "checkpoint.pt", self.model, self.config, epoch=epochs, optimizer=optimizer, scheduler=scheduler, extra={"loss_components": components, "valid_counts": counts})
-        return {"losses": losses, "validation_losses": validation_losses, "loss_components": components, "valid_counts": counts, "peak_memory_bytes": torch.cuda.max_memory_allocated(device) if device.type == "cuda" else 0}
+        return {"steps": total_steps, "losses": losses, "validation_losses": validation_losses, "loss_components": components, "valid_counts": counts, "peak_memory_bytes": torch.cuda.max_memory_allocated(device) if device.type == "cuda" else 0}

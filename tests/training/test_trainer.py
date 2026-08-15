@@ -58,3 +58,31 @@ def test_determinism_rejects_cuda_initialized_without_workspace(monkeypatch, tmp
     trainer = Trainer({}, artifact_root=tmp_path, step=lambda: None)
     with pytest.raises(RuntimeError, match="before CUDA initialization"):
         trainer._seed()
+
+
+def test_max_steps_bounds_training_across_epochs(tmp_path) -> None:
+    """A CLI max-steps bound must cap actual Trainer forwards, not just metadata."""
+    class CountingLinear(torch.nn.Linear):
+        calls = 0
+
+        def forward(self, value):
+            self.calls += 1
+            return super().forward(value)
+
+    model = CountingLinear(1, 1)
+    batches = [torch.tensor([[1.0]]), torch.tensor([[2.0]])]
+
+    def loss_fn(output, batch, _weights):
+        value = (output - batch).square().mean()
+        return SimpleNamespace(total=value, components={"tiny": value}, valid_counts={"tiny": 1})
+
+    result = Trainer(
+        {"source": "synthetic", "epochs": 5, "max_steps": 3, "gradient_accumulation_steps": 1, "amp": False, "device": "cpu"},
+        artifact_root=tmp_path,
+        model=model,
+        train_data=batches,
+        loss_fn=loss_fn,
+    ).fit()
+    assert result.status == "completed"
+    assert model.calls == 3
+    assert result.metrics["steps"] == 3

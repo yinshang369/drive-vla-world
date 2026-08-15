@@ -55,3 +55,15 @@ Full pytest collection is blocked before tests run because the explicit Python l
 - Recursive evaluator device movement/slicing now covers mappings, sequences, and dataclasses including nested camera/model batches; failure ranking consumes individual sample metrics.
 - Checkpoint verification uses the independently written immutable run manifest config rather than checkpoint-embedded config. Markdown evidence now displays checkpoint and split hashes.
 - Focused tests: `18 passed`; real-source incomplete CLI executed successfully and emitted four pending records.
+
+## Fix round 4 verification
+
+- Wired `ablate --source nuscenes_mini` to the native `v1.0-mini` index, deterministic scene manifest, `NuScenesTemporalDataset`, CPU collation into `ModelBatch`, four behavior-changing models, bounded `Trainer` runs, schema/config-validated checkpoints, and `Evaluator` output with hashes derived from the files actually used.
+- Added `Trainer.max_steps` enforcement across epochs. The fake-native-root integration proves each real run records exactly one training step for `--max-steps 1`.
+- Native table/index/dataset failures now produce four `failed_real_data` records with typed reasons and no fallback. An absent `NUSCENES_ROOT` remains `pending_real_data` only.
+- Added a complete native-format fixture containing the required tables, map graph, six-camera PNGs, temporal links, annotations, and canonical five-field lidar files. It exercises all four real runs through checkpoint validation and evaluation.
+- Ablation Markdown now renders all four records independently with source, status, actual config hash, checkpoint hash, split-manifest hash, training/evaluation counts, and caveats. The exact synthetic report contains all four ablations and no `unavailable` placeholder.
+- Focused verification: `48 passed, 2 skipped` using `E:\miniconda3\envs\pytorch\python.exe`.
+- Full verification: `137 passed, 2 skipped` using the same explicit interpreter. The skips are the existing external `NUSCENES_ROOT` checks; the only warning is PyTorch's non-failing TypedStorage deprecation.
+- Exact synthetic CLI: `E:\miniconda3\envs\pytorch\python.exe -m drive_vla_world.cli ablate --source synthetic --max-steps 2 --output runtime/ablation-smoke-fix4` exited 0 and produced four completed, independently hashed records.
+- Real external data was not configured in this workspace. Real-branch acceptance is demonstrated by the complete fake-native-root integration rather than fabricated external metrics.

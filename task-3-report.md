@@ -2,13 +2,14 @@
 
 ## Status
 
-Implementation is present and ready for runtime verification. The supplied
-Windows environment has no installed Python interpreter, so pytest could not
-execute here.
+Implemented, focused tests and full suite pass with the supplied PyTorch
+interpreter.
 
 ## Commit
 
-Pending the required test execution and commit.
+`fb8aed0 feat: implement lift-splat BEV geometry`
+
+Follow-up verification/fix commit pending.
 
 ## Files
 
@@ -20,20 +21,28 @@ Pending the required test execution and commit.
 
 ## RED / GREEN commands and outputs
 
-RED command: `py -3 -m pytest tests/models/test_lift_splat.py tests/models/test_warp.py -v`
+Initial RED command: `py -3 -m pytest tests/models/test_lift_splat.py tests/models/test_warp.py -v`
 
 RED output: `Python 3 not found!` (the tests were newly introduced; the
 expected missing-module import failure could not be observed because no Python
 runtime is installed.)
 
-GREEN command: `py -3 -m pytest tests/models/test_lift_splat.py tests/models/test_warp.py -v`
+Initial GREEN command: `py -3 -m pytest tests/models/test_lift_splat.py tests/models/test_warp.py -v`
 
 GREEN output: `Python 3 not found!`
 
-Full-suite command: `py -3 -m pytest -v`
+Initial full-suite command: `py -3 -m pytest -v`
 
 Full-suite output: not run, because the focused command established that the
 interpreter is unavailable.
+
+Follow-up focused command: `E:\\miniconda3\\envs\\pytorch\\python.exe -m pytest tests/models/test_lift_splat.py tests/models/test_warp.py -v`
+
+Follow-up focused output: `7 passed in 6.15s`.
+
+Follow-up full-suite command: `E:\\miniconda3\\envs\\pytorch\\python.exe -m pytest -v`
+
+Follow-up full-suite output: `34 passed in 6.30s`.
 
 ## Self-review
 
@@ -48,6 +57,5 @@ interpreter is unavailable.
 
 ## Concerns
 
-- Runtime tests and a commit remain blocked by the missing Python interpreter;
-  re-run the listed focused and full commands in a configured environment
-  before relying on the implementation.
+- The original `py` launcher is unconfigured, but the supplied Miniconda
+  interpreter is verified and should be used for future local test commands.

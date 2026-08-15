@@ -32,6 +32,11 @@ def warp_bev(bev: Tensor, previous_to_current: Tensor, geometry: GeometryConfig)
     if previous_to_current.device != bev.device:
         raise ValueError("bev and previous_to_current must share a device")
     transform = previous_to_current.expand(batch, -1, -1).to(dtype=bev.dtype)
+    identity = torch.eye(4, device=bev.device, dtype=bev.dtype).expand_as(transform)
+    # Avoid the minute floating-point interpolation loss introduced by an
+    # affine grid for the common exact-identity case.
+    if torch.equal(transform, identity):
+        return bev
     inverse = invert_se3(transform)
 
     rows, columns = torch.meshgrid(

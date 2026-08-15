@@ -31,7 +31,18 @@ Ncam=6, 256x448 produced occupancy `[1,4,4,100,100]`, depth
 
 ## Concerns
 
-`ModelBatch` does not currently include per-frame ego poses. The integration
-therefore invokes the existing BEV warp with the identity previous-to-current
-transform; a later trajectory/odometry contract should replace that identity
-with real historical ego motion.
+None for the implemented temporal alignment contract.
+
+## Fix round 1: temporal ego-pose alignment
+
+- Root cause: the initial integration created one identity transform per batch,
+  then applied it to every historical BEV before ConvGRU fusion.
+- `ModelBatch` now requires validated `ego_to_world[B,T,4,4]` poses. The
+  integration computes `inverse(final_ego_to_world) @ historical_ego_to_world`
+  and warps every timestep into the final ego frame before ConvGRU.
+- RED: the new alignment test initially failed at collection because
+  `warp_bevs_to_current` did not exist.
+- GREEN: focused network/domain tests passed 12/12; `pytest tests/models -v`
+  passed 18/18; full `pytest -v` passed 46/46.
+- CUDA: non-identity-pose B=1, T=3, six-camera 256x448 inference preserved
+  output contracts and peaked at 453.75 MiB allocated on the GTX 1660 Ti.

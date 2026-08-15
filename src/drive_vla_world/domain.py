@@ -100,9 +100,29 @@ class ModelBatch:
 
     cameras: CameraBatch
     instruction: str
+    ego_to_world: Tensor
     ego_speed: Optional[Tensor] = None
     occupancy_targets: Optional[Tensor] = None
     waypoint_targets: Optional[Tensor] = None
+
+    def __post_init__(self) -> None:
+        batch, steps = self.cameras.images.shape[:2]
+        if not isinstance(self.ego_to_world, Tensor) or self.ego_to_world.shape != (batch, steps, 4, 4):
+            raise ValueError("ego_to_world must have shape [B,T,4,4] matching cameras")
+        if self.ego_to_world.device != self.cameras.images.device:
+            raise ValueError("ego_to_world and camera images must share a device")
+        if not torch.isfinite(self.ego_to_world).all():
+            raise ValueError("ego_to_world must be finite")
+        rotation = self.ego_to_world[..., :3, :3]
+        identity = torch.eye(3, device=rotation.device, dtype=rotation.dtype)
+        if not torch.allclose(rotation.transpose(-1, -2) @ rotation, identity, atol=1e-5, rtol=1e-5):
+            raise ValueError("ego_to_world rotations must be proper rotations")
+        if not torch.allclose(torch.linalg.det(rotation), torch.ones_like(torch.linalg.det(rotation)), atol=1e-5, rtol=1e-5):
+            raise ValueError("ego_to_world rotations must be proper rotations")
+        expected_bottom = torch.zeros_like(self.ego_to_world[..., 3, :])
+        expected_bottom[..., 3] = 1
+        if not torch.allclose(self.ego_to_world[..., 3, :], expected_bottom, atol=1e-6, rtol=0):
+            raise ValueError("ego_to_world bottom row must be [0, 0, 0, 1]")
 
     def with_instruction(self, instruction: str) -> "ModelBatch":
         if not instruction:

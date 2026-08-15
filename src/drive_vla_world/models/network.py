@@ -5,8 +5,9 @@ from __future__ import annotations
 import torch
 from torch import Tensor, nn
 
-from drive_vla_world.config import ModelConfig
+from drive_vla_world.config import GeometryConfig, ModelConfig
 from drive_vla_world.domain import ModelBatch, ModelOutput
+from drive_vla_world.geometry.transforms import invert_se3
 
 from .backbone import ResNet18Backbone
 from .heads import FiLM, OccupancyHead, WaypointHead
@@ -14,6 +15,24 @@ from .language import InstructionEncoder
 from .lift_splat import LiftSplatEncoder
 from .temporal import ConvGRU
 from .warp import warp_bev
+
+
+def warp_bevs_to_current(
+    bevs: Tensor, ego_to_world: Tensor, geometry: GeometryConfig = GeometryConfig()
+) -> Tensor:
+    """Express every historical BEV in the final frame's ego coordinate system."""
+    if bevs.ndim != 5:
+        raise ValueError("bevs must have shape [B,T,C,H,W]")
+    batch, steps = bevs.shape[:2]
+    if ego_to_world.shape != (batch, steps, 4, 4):
+        raise ValueError("ego_to_world must have shape [B,T,4,4] matching bevs")
+    if ego_to_world.device != bevs.device:
+        raise ValueError("bevs and ego_to_world must share a device")
+    current_from_world = invert_se3(ego_to_world[:, -1]).unsqueeze(1)
+    previous_to_current = current_from_world @ ego_to_world
+    return torch.stack(
+        [warp_bev(bevs[:, step], previous_to_current[:, step], geometry) for step in range(steps)], dim=1
+    )
 
 
 class DriveVLAWorld(nn.Module):
@@ -42,11 +61,10 @@ class DriveVLAWorld(nn.Module):
         features = flat_features.view(batch_size, steps, cameras_count, channels, height, width)
         depth_logits = self.depth_head(flat_features).view(batch_size, steps, cameras_count, self.config.geometry.depth_bins, height, width)
         bev_frames = []
-        identity = torch.eye(4, device=images.device, dtype=images.dtype).expand(batch_size, -1, -1)
         for step in range(steps):
             bev = self.lift_splat(features[:, step], depth_logits[:, step], cameras.intrinsics[:, step], cameras.camera_to_ego[:, step])
-            bev_frames.append(warp_bev(bev, identity, self.config.geometry))
-        fused = self.temporal(torch.stack(bev_frames, dim=1))
+            bev_frames.append(bev)
+        fused = self.temporal(warp_bevs_to_current(torch.stack(bev_frames, dim=1), batch.ego_to_world, self.config.geometry))
         language = self.language(batch.instruction).expand(batch_size, -1)
         speed = torch.zeros(batch_size, 1, device=images.device, dtype=images.dtype) if batch.ego_speed is None else batch.ego_speed.to(device=images.device, dtype=images.dtype).reshape(batch_size, 1)
         conditioned = self.film(fused, torch.cat((language, self.ego_state(speed)), dim=1))

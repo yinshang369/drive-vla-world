@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from drive_vla_world.domain import CameraBatch
+from drive_vla_world.domain import CameraBatch, ModelBatch
 
 
 def valid_camera_inputs() -> dict[str, torch.Tensor]:
@@ -66,3 +66,10 @@ def test_camera_batch_rejects_mismatched_batch_or_time_axis(field: str) -> None:
 
     with pytest.raises(ValueError, match="matching images"):
         CameraBatch(**inputs)
+
+
+def test_model_batch_rejects_ego_poses_with_mismatched_time_axis() -> None:
+    """Truncating ego poses must not allow temporal fusion to use stale frames."""
+    inputs = valid_camera_inputs()
+    with pytest.raises(ValueError, match="ego_to_world must have shape"):
+        ModelBatch(CameraBatch(**inputs), "go straight", torch.eye(4).expand(1, 2, 4, 4))

@@ -121,7 +121,9 @@ class NuScenesTemporalDataset:
     def __init__(self,index=None,manifest=None,split: str|None=None,config: ModelConfig=ModelConfig(),*,model_batches: Sequence[ModelBatch]=()):
         if not isinstance(config,ModelConfig): raise ValueError("config must be a ModelConfig")
         self.index,self.manifest,self.split,self.config=index,manifest,split,config; self._batches=tuple(model_batches); self.exclusions={}; self.exclusion_counts={}; self._map_cache={}
-        if self._batches: self._anchors=tuple(range(len(self._batches))); return
+        if self._batches:
+            self._anchors=tuple((batch_index, row_index) for batch_index,batch in enumerate(self._batches) for row_index in range(batch.cameras.images.shape[0]))
+            return
         if index is None or manifest is None or split not in {"train","val","test"}: raise ValueError("index, manifest, and split are required")
         self.t=_tables(index.root,index.version); samples=self.t["sample"]
         self._anchors=[]
@@ -151,11 +153,17 @@ class NuScenesTemporalDataset:
         return path
     def __getitem__(self,pos):
         if self._batches:
-            v=self._batches[pos]
-            scene_token = v.scene_tokens[0] if v.scene_tokens is not None else ""
-            sample_token = v.sample_tokens[0] if v.sample_tokens is not None else ""
-            content_hash = v.content_hashes[0] if v.content_hashes is not None else (v.content_hash or "")
-            return TemporalSample(v.cameras.images[0],v.cameras.intrinsics[0],v.cameras.camera_to_ego[0],v.cameras.timestamps[0],v.instruction,v.ego_to_world[0],None if v.ego_speed is None else v.ego_speed[0],None if v.occupancy_targets is None else v.occupancy_targets[0],None if v.occupancy_mask is None else v.occupancy_mask[0],None if v.depth_targets is None else v.depth_targets[0],None if v.depth_mask is None else v.depth_mask[0],None if v.waypoint_targets is None else v.waypoint_targets[0],None if v.waypoint_mask is None else v.waypoint_mask[0],None if v.collision_targets is None else v.collision_targets[0],None if v.instruction_adherence_targets is None else v.instruction_adherence_targets[0],scene_token,sample_token,content_hash)
+            batch_index,row_index=self._anchors[pos]; v=self._batches[batch_index]; size=v.cameras.images.shape[0]
+            if isinstance(v.instruction,str):
+                if size != 1: raise ValueError("batched ModelBatch instruction must contain one value per item")
+                instruction=v.instruction
+            else:
+                if len(v.instruction) != size: raise ValueError("batched ModelBatch instruction must contain one value per item")
+                instruction=v.instruction[row_index]
+            scene_token = v.scene_tokens[row_index] if v.scene_tokens is not None else ""
+            sample_token = v.sample_tokens[row_index] if v.sample_tokens is not None else ""
+            content_hash = v.content_hashes[row_index] if v.content_hashes is not None else ((v.content_hash or "") if size == 1 else "")
+            return TemporalSample(v.cameras.images[row_index],v.cameras.intrinsics[row_index],v.cameras.camera_to_ego[row_index],v.cameras.timestamps[row_index],instruction,v.ego_to_world[row_index],None if v.ego_speed is None else v.ego_speed[row_index],None if v.occupancy_targets is None else v.occupancy_targets[row_index],None if v.occupancy_mask is None else v.occupancy_mask[row_index],None if v.depth_targets is None else v.depth_targets[row_index],None if v.depth_mask is None else v.depth_mask[row_index],None if v.waypoint_targets is None else v.waypoint_targets[row_index],None if v.waypoint_mask is None else v.waypoint_mask[row_index],None if v.collision_targets is None else v.collision_targets[row_index],None if v.instruction_adherence_targets is None else v.instruction_adherence_targets[row_index],scene_token,sample_token,content_hash)
         anchor=self.t["sample"][self._anchors[pos]]; samples=self.t["sample"]; chain=[anchor]
         while len(chain)<self.config.historical_frames: chain.insert(0,samples[chain[0]["prev"]])
         images=[]; ks=[]; es=[]; ts=[]; poses=[]; depth=[]; dmask=[]

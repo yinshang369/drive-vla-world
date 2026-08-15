@@ -50,6 +50,9 @@ def collate_model_batches(items: Sequence[object]) -> ModelBatch:
             groups = [group if group is not None else ((item.content_hash,) if item.content_hash is not None and item.cameras.images.shape[0] == 1 else None) for item,group in zip(items,groups)]
         if all(group is None for group in groups): return None
         if any(group is None for group in groups): raise ValueError(f"{plural_name} must be present for every item or none")
+        for item, group in zip(items, groups):
+            if not isinstance(group, (tuple, list)) or len(group) != item.cameras.images.shape[0]:
+                raise ValueError(f"{plural_name} length must match its item's batch size")
         return tuple(token for group in groups for token in group)
     if unbatched:
         instructions = [item.instruction for item in items]

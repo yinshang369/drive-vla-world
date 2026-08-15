@@ -45,6 +45,6 @@ def collate_model_batches(items: Sequence[object]) -> ModelBatch:
         depth_targets=cat("depth_targets"), depth_mask=cat("depth_mask"), waypoint_targets=cat("waypoint_targets"),
         waypoint_mask=cat("waypoint_mask"), collision_targets=cat("collision_targets"),
         instruction_adherence_targets=cat("instruction_adherence_targets"),
-        scene_tokens=tuple(getattr(item, "scene_token", "batch") for item in items),
-        sample_tokens=tuple(getattr(item, "sample_token", "batch") for item in items),
+        scene_tokens=tuple(getattr(item, "scene_token", "") or "batch" for item in items),
+        sample_tokens=tuple(getattr(item, "sample_token", "") or "batch" for item in items),
         content_hashes=tuple(getattr(item, "content_hash", "unknown") or "unknown" for item in items))

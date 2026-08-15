@@ -9,7 +9,8 @@ interpreter.
 
 `fb8aed0 feat: implement lift-splat BEV geometry`
 
-Follow-up verification/fix commit pending.
+Follow-up commits: `4177f9e fix: preserve exact identity BEV warp`; final
+gradient/bounds correction commit pending.
 
 ## Files
 
@@ -44,6 +45,18 @@ Follow-up full-suite command: `E:\\miniconda3\\envs\\pytorch\\python.exe -m pyte
 
 Follow-up full-suite output: `34 passed in 6.30s`.
 
+Round-1 focused command: `E:\\miniconda3\\envs\\pytorch\\python.exe -m pytest tests/models/test_warp.py -v`
+
+Round-1 focused output: `5 passed in 6.13s`.
+
+Final focused command: `E:\\miniconda3\\envs\\pytorch\\python.exe -m pytest tests/models/test_lift_splat.py tests/models/test_warp.py -v`
+
+Final focused output: `9 passed in 6.04s`.
+
+Round-1 full-suite command: `E:\\miniconda3\\envs\\pytorch\\python.exe -m pytest -v`
+
+Round-1 full-suite output: `36 passed in 6.32s`.
+
 ## Self-review
 
 - Uses categorical softmax over the depth axis and caches image-coordinate
@@ -53,7 +66,10 @@ Follow-up full-suite output: `34 passed in 6.30s`.
 - Applies inverse previous-to-current ego motion when sampling the prior BEV;
   `grid_sample(..., align_corners=False)` is explicit.
 - Focused tests cover location, masking, multi-camera mass accumulation,
-  batched finite feature/depth gradients, identity, translation, and rotation.
+  batched finite feature/depth gradients, identity transform gradients,
+  translation (including asymmetric bounds), and rotation.
+- Warp coordinates and grid normalization derive from the geometry bounds and
+  resolution; no origin-centering assumption remains.
 
 ## Concerns
 

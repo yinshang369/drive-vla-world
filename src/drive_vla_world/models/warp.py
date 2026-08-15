@@ -33,10 +33,6 @@ def warp_bev(bev: Tensor, previous_to_current: Tensor, geometry: GeometryConfig)
         raise ValueError("bev and previous_to_current must share a device")
     transform = previous_to_current.expand(batch, -1, -1).to(dtype=bev.dtype)
     identity = torch.eye(4, device=bev.device, dtype=bev.dtype).expand_as(transform)
-    # Avoid the minute floating-point interpolation loss introduced by an
-    # affine grid for the common exact-identity case.
-    if torch.equal(transform, identity):
-        return bev
     inverse = invert_se3(transform)
 
     rows, columns = torch.meshgrid(
@@ -44,14 +40,26 @@ def warp_bev(bev: Tensor, previous_to_current: Tensor, geometry: GeometryConfig)
         torch.arange(width, device=bev.device, dtype=bev.dtype),
         indexing="ij",
     )
-    # Index 50 represents the ego origin for the default 100-cell raster.
-    x = (columns - width / 2) * geometry.x_bound[2]
-    y = (rows - height / 2) * geometry.y_bound[2]
+    x_min, _, x_resolution = geometry.x_bound
+    y_min, _, y_resolution = geometry.y_bound
+    # This follows the splat convention: raster index zero begins at the
+    # configured lower bound, and the origin is wherever those bounds place it.
+    x = x_min + columns * x_resolution
+    y = y_min + rows * y_resolution
     current = torch.stack((x, y, torch.zeros_like(x), torch.ones_like(x)), dim=-1)
     previous = torch.einsum("bij,hwj->bhwi", inverse, current)[..., :2]
-    source_columns = previous[..., 0] / geometry.x_bound[2] + width / 2
-    source_rows = previous[..., 1] / geometry.y_bound[2] + height / 2
+    source_columns = (previous[..., 0] - x_min) / x_resolution
+    source_rows = (previous[..., 1] - y_min) / y_resolution
     grid_x = (2 * source_columns + 1) / width - 1
     grid_y = (2 * source_rows + 1) / height - 1
     grid = torch.stack((grid_x, grid_y), dim=-1)
+    # ``grid_sample`` is exact for the canonical identity grid.  Matrix
+    # arithmetic can introduce tiny coordinates at identity, so use the exact
+    # raster grid for the forward value while retaining the raw grid's gradient
+    # with respect to an identity transform.
+    canonical_grid = torch.stack(
+        ((2 * columns + 1) / width - 1, (2 * rows + 1) / height - 1), dim=-1
+    ).expand(batch, -1, -1, -1)
+    is_identity = (transform == identity).flatten(1).all(dim=1).view(batch, 1, 1, 1)
+    grid = torch.where(is_identity, canonical_grid + (grid - grid.detach()), grid)
     return F.grid_sample(bev, grid, mode="bilinear", padding_mode="zeros", align_corners=False)

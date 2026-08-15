@@ -26,3 +26,9 @@ Full pytest collection is blocked before tests run because the explicit Python l
 - Synthetic and nuScenes-mini results are never combined.
 - Failure records contain only scores and scene/sample tokens, never raw data.
 - Full-suite and CLI verification remain environment-blocked by missing declared dependencies (`torchvision`, `typer`).
+
+## Resume verification (2026-08-16)
+
+- Re-ran the full suite with the required explicit interpreter. It remains blocked during collection: `torchvision` is absent from `C:\Users\Lenovo\AppData\Local\Programs\Python\Python39\python.exe`.
+- Direct interpreter inspection also confirms `typer` is absent, so `python -m drive_vla_world.cli ablate --source synthetic --max-steps 2 --output runtime/ablation-smoke` cannot import the CLI.
+- Attempted the declared dependency install into that exact interpreter. The configured package index cannot connect to its proxy and returned no install candidates. No source changes were made in this resume pass.

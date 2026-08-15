@@ -26,7 +26,7 @@ def test_checkpoint_rejects_unknown_schema(tmp_path) -> None:
 def test_checkpoint_rejects_nonportable_extra_before_writing(tmp_path) -> None:
     """Arbitrary Python objects make weights-only restoration unsafe."""
     path = tmp_path / "unsafe.pt"
-    with pytest.raises(CheckpointError, match="extra"):
+    with pytest.raises(CheckpointError, match="payload"):
         save_checkpoint(path, torch.nn.Linear(2, 1), {"model": "tiny"}, epoch=1, extra={"bad": object()})
     assert not path.exists()
 
@@ -35,3 +35,24 @@ def test_checkpoint_round_trips_with_weights_only_loader(tmp_path) -> None:
     """A checkpoint must remain readable by Torch's safe weights-only loader."""
     path = save_checkpoint(tmp_path / "safe.pt", torch.nn.Linear(2, 1), {"model": "tiny"}, epoch=1, extra={"counts": [1, 2]})
     assert torch.load(path, map_location="cpu", weights_only=True)["extra"] == {"counts": [1, 2]}
+
+
+def test_checkpoint_rejects_nonportable_optimizer_state_before_writing(tmp_path) -> None:
+    """An optimizer object in its state would defeat weights-only checkpoint loading."""
+    class UnsafeOptimizer(torch.optim.SGD):
+        def state_dict(self):
+            return {"state": {"bad": object()}, "param_groups": []}
+
+    path = tmp_path / "unsafe-optimizer.pt"
+    with pytest.raises(CheckpointError, match="payload"):
+        save_checkpoint(path, torch.nn.Linear(2, 1), {"model": "tiny"}, epoch=1, optimizer=UnsafeOptimizer(torch.nn.Linear(2, 1).parameters(), lr=0.1))
+    assert not path.exists()
+
+
+def test_checkpoint_with_optimizer_round_trips_weights_only(tmp_path) -> None:
+    """Optimizer tensor state must remain accepted by the safe Torch loader."""
+    model = torch.nn.Linear(2, 1)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=0.1)
+    model(torch.ones(1, 2)).sum().backward(); optimizer.step()
+    path = save_checkpoint(tmp_path / "optimizer.pt", model, {"model": "tiny"}, epoch=1, optimizer=optimizer)
+    assert "optimizer_state_dict" in torch.load(path, map_location="cpu", weights_only=True)

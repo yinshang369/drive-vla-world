@@ -21,27 +21,33 @@ def _portable(value: Any) -> bool:
         return True
     if isinstance(value, (list, tuple)):
         return all(_portable(item) for item in value)
-    return isinstance(value, dict) and all(isinstance(key, str) and _portable(item) for key, item in value.items())
+    # Torch optimizer state uses integer parameter IDs as mapping keys.  They
+    # are primitives too and retaining them preserves optimizer restoration.
+    return isinstance(value, dict) and all(isinstance(key, (str, int)) and _portable(item) for key, item in value.items())
+
+
+def _config_value(config: Mapping[str, Any] | Any) -> Any:
+    return asdict(config) if is_dataclass(config) else config
 
 
 def canonical_config_hash(config: Mapping[str, Any] | Any) -> str:
-    value = asdict(config) if is_dataclass(config) else config
+    value = _config_value(config)
     encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
 
 def save_checkpoint(path: str | Path, model: torch.nn.Module, config: Mapping[str, Any] | Any, *, epoch: int, optimizer: torch.optim.Optimizer | None = None, scheduler: Any = None, extra: Mapping[str, Any] | None = None) -> Path:
-    if extra is not None and not _portable(extra):
-        raise CheckpointError("checkpoint extra must contain only tensors and portable primitives")
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    payload: dict[str, Any] = {"schema_version": SCHEMA_VERSION, "config_hash": canonical_config_hash(config), "epoch": int(epoch), "model_state_dict": model.state_dict()}
+    payload: dict[str, Any] = {"schema_version": SCHEMA_VERSION, "config_hash": canonical_config_hash(config), "config": _config_value(config), "epoch": int(epoch), "model_state_dict": model.state_dict()}
     if optimizer is not None:
         payload["optimizer_state_dict"] = optimizer.state_dict()
     if scheduler is not None:
         payload["scheduler_state_dict"] = scheduler.state_dict()
     if extra:
         payload["extra"] = dict(extra)
+    if not _portable(payload):
+        raise CheckpointError("checkpoint payload must contain only tensors and portable primitives")
     torch.save(payload, target)
     return target
 

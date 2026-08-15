@@ -1,0 +1,12 @@
+name: no_world_loss
+ablation: no_world_loss
+model:
+  historical_frames: 3
+  camera_count: 6
+data:
+  source: synthetic
+  split: validation
+loss_weights:
+  occupancy: 0.0
+  depth: 0.0
+  waypoints: 1.0

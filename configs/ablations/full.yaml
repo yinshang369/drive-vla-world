@@ -1,0 +1,12 @@
+name: full
+ablation: full
+model:
+  historical_frames: 3
+  camera_count: 6
+data:
+  source: synthetic
+  split: validation
+loss_weights:
+  occupancy: 1.0
+  depth: 1.0
+  waypoints: 1.0

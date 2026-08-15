@@ -10,5 +10,13 @@
   "occupancy_horizons": 4,
   "occupancy_classes": 4,
   "waypoints": 6,
-  "moving_objects": ["vehicle", "pedestrian"]
+  "timestamps": [0.0, 0.5, 1.0],
+  "camera_calibration": {
+    "intrinsics": [[2.0, 0.0, 8.0], [0.0, 2.0, 8.0], [0.0, 0.0, 1.0]],
+    "translations": [[0.0, 0.0, 0.0], [0.2, 0.0, 0.0], [-0.2, 0.0, 0.0], [0.0, 0.2, 0.0], [0.0, -0.2, 0.0], [0.2, 0.2, 0.0]]
+  },
+  "moving_objects": [
+    {"name": "vehicle", "semantic_id": 2, "initial_world_xyz": [0.0, -0.5, 1.0], "velocity_xyz": [0.0, 0.5, 0.0]},
+    {"name": "pedestrian", "semantic_id": 3, "initial_world_xyz": [2.0, -2.0, 2.0], "velocity_xyz": [-0.25, 0.25, 0.0]}
+  ]
 }

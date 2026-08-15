@@ -44,6 +44,10 @@ def test_metrics_emit_current_and_each_future_horizon_key():
     assert "occupancy_iou/current/class_0" in metrics
     assert "occupancy_iou/future_1/class_0" in metrics
     assert "occupancy_iou/future_2/class_0" in metrics
+    assert "occupancy_miou/current" in metrics
+    assert "occupancy_miou/future_1" in metrics
+    assert "occupancy_miou/future_2" in metrics
+    assert "occupancy_miou/future" in metrics
 
 
 def test_mapping_with_no_waypoint_horizon_returns_empty_fde_evidence():
@@ -60,3 +64,43 @@ def test_metrics_move_cpu_object_targets_to_cuda_prediction_when_available():
     batch = ModelBatch(cameras, "go straight", torch.eye(4, device="cuda").view(1, 1, 4, 4), occupancy_targets=torch.zeros(1, 1, 1, 1, dtype=torch.long), occupancy_mask=torch.ones(1, 1, 1, 1, dtype=torch.bool))
     output = ModelOutput(torch.zeros(1, 1, 2, 1, 1, device="cuda"), torch.zeros(1, 1, 1, 2, 1, 1, device="cuda"), torch.zeros(1, 1, 2, device="cuda"))
     assert compute_metrics(output, batch).metrics["occupancy_miou"].denominator > 0
+
+
+def _logits_for(labels: torch.Tensor) -> torch.Tensor:
+    logits = torch.full((labels.shape[0], labels.shape[1], 4, *labels.shape[2:]), -9.0)
+    return logits.scatter_(2, labels.unsqueeze(2), 9.0)
+
+
+def test_semantic_ids_and_behavioral_metrics_worsen_under_adversarial_predictions():
+    """Copied labels or swapped semantic IDs would let degraded predictions score perfectly."""
+    target = torch.ones(1, 3, 7, 7, dtype=torch.long)
+    target[:, :, 3, 5] = 2
+    target[:, :, 4, 4] = 3
+    perfect_waypoints = torch.tensor([[[1.0, -0.2], [2.0, -0.6], [3.0, -1.2]]])
+    degraded_labels = target.clone()
+    degraded_labels[:, :, 4, 4] = 1
+    degraded_waypoints = torch.tensor([[[1.0, 0.2], [2.0, 0.6], [2.0, 0.0]]])
+    batch = {
+        "occupancy_targets": target,
+        "occupancy_mask": torch.ones_like(target, dtype=torch.bool),
+        "waypoint_targets": perfect_waypoints,
+        "waypoint_mask": torch.ones(1, 3, dtype=torch.bool),
+        "instruction": "turn left",
+        "ego_speed": torch.tensor([[4.0]]),
+    }
+    good = compute_metrics(
+        {"occupancy_logits": _logits_for(target), "waypoints": perfect_waypoints}, batch
+    ).metrics
+    bad = compute_metrics(
+        {"occupancy_logits": _logits_for(degraded_labels), "waypoints": degraded_waypoints}, batch
+    ).metrics
+    for key in (
+        "dynamic_iou/pedestrian",
+        "occupancy_miou/current",
+        "occupancy_miou/future",
+        "instruction_adherence_rate",
+    ):
+        assert good[key].value > bad[key].value
+    assert good["collision_proxy_rate/target"].value < bad["collision_proxy_rate/target"].value
+    assert good["ade"].value < bad["ade"].value
+    assert good["fde"].value < bad["fde"].value

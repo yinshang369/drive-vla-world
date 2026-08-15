@@ -48,3 +48,19 @@ def test_forward_is_batched_and_has_finite_gradients() -> None:
     assert bev.shape == (2, 3, 100, 100)
     assert torch.isfinite(features.grad).all()
     assert torch.isfinite(depth_logits.grad).all()
+
+
+def test_feature_scale_intrinsics_preserve_normalized_input_ray() -> None:
+    """Using full-resolution K directly at feature scale changes the normalized ray."""
+    encoder = _encoder()
+    intrinsics = torch.tensor(
+        [[[[12.0, 2.0, 8.0], [0.0, 10.0, 4.0], [0.0, 0.0, 1.0]]]]
+    )
+    scaled = encoder.scale_intrinsics(
+        intrinsics, input_size=(8, 16), feature_size=(2, 4)
+    )
+    input_pixel = torch.tensor([12.0, 6.0, 1.0])
+    feature_pixel = torch.tensor([3.0, 1.5, 1.0])
+    input_ray = torch.linalg.inv(intrinsics[0, 0]) @ input_pixel
+    feature_ray = torch.linalg.inv(scaled[0, 0]) @ feature_pixel
+    assert torch.allclose(feature_ray, input_ray, atol=1e-6)

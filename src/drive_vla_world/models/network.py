@@ -62,7 +62,13 @@ class DriveVLAWorld(nn.Module):
         depth_logits = self.depth_head(flat_features).view(batch_size, steps, cameras_count, self.config.geometry.depth_bins, height, width)
         bev_frames = []
         for step in range(steps):
-            bev = self.lift_splat(features[:, step], depth_logits[:, step], cameras.intrinsics[:, step], cameras.camera_to_ego[:, step])
+            bev = self.lift_splat(
+                features[:, step],
+                depth_logits[:, step],
+                cameras.intrinsics[:, step],
+                cameras.camera_to_ego[:, step],
+                input_size=(image_height, image_width),
+            )
             bev_frames.append(bev)
         fused = self.temporal(warp_bevs_to_current(torch.stack(bev_frames, dim=1), batch.ego_to_world, self.config.geometry))
         language = self.language(batch.instruction).expand(batch_size, -1)

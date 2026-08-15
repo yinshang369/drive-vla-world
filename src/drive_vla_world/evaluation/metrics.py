@@ -1,12 +1,15 @@
-"""Numerator/denominator metrics; controller outputs are intentionally excluded."""
+"""Evidence-preserving metrics derived from model outputs and explicit targets."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from typing import Any, Mapping
 
 import torch
 from torch import Tensor
+
+from drive_vla_world.semantics import SEMANTIC_IDS
 
 
 @dataclass(frozen=True)
@@ -31,70 +34,150 @@ def _ratio(numerator: Tensor | float, denominator: Tensor | int | float) -> Metr
     return MetricValue(None if denominator == 0 else numerator / denominator, numerator, denominator)
 
 
+def _mean_evidence(values: list[MetricValue]) -> MetricValue:
+    present = [metric.value for metric in values if metric.value is not None]
+    return MetricValue(
+        None if not present else float(sum(present) / len(present)),
+        float(sum(present)),
+        len(present),
+    )
+
+
+def _occupancy_metrics(
+    result: dict[str, MetricValue], logits: Tensor, target: Tensor, mask: Tensor | None
+) -> tuple[Tensor, Tensor]:
+    if target.shape != logits.shape[:2] + logits.shape[3:]:
+        raise ValueError("occupancy targets must have shape [B,Horizon,Height,Width]")
+    target = target.to(logits.device)
+    prediction = logits.argmax(2)
+    valid = (target >= 0) & (target < logits.shape[2])
+    if mask is not None:
+        if mask.shape != target.shape:
+            raise ValueError("occupancy_mask must match occupancy targets")
+        valid &= mask.to(device=logits.device, dtype=torch.bool)
+
+    aggregate_classes: list[MetricValue] = []
+    horizon_classes: list[list[MetricValue]] = [[] for _ in range(logits.shape[1])]
+    for cls in range(logits.shape[2]):
+        metric = _ratio(
+            ((prediction == cls) & (target == cls) & valid).sum(),
+            (((prediction == cls) | (target == cls)) & valid).sum(),
+        )
+        result[f"occupancy_iou/class_{cls}"] = metric
+        aggregate_classes.append(metric)
+        for horizon in range(logits.shape[1]):
+            horizon_valid = valid[:, horizon]
+            timing = "current" if horizon == 0 else f"future_{horizon}"
+            horizon_metric = _ratio(
+                ((prediction[:, horizon] == cls) & (target[:, horizon] == cls) & horizon_valid).sum(),
+                (((prediction[:, horizon] == cls) | (target[:, horizon] == cls)) & horizon_valid).sum(),
+            )
+            result[f"occupancy_iou/{timing}/class_{cls}"] = horizon_metric
+            horizon_classes[horizon].append(horizon_metric)
+
+    result["occupancy_miou"] = _mean_evidence(aggregate_classes)
+    horizon_mious: list[MetricValue] = []
+    for horizon, class_metrics in enumerate(horizon_classes):
+        timing = "current" if horizon == 0 else f"future_{horizon}"
+        result[f"occupancy_miou/{timing}"] = _mean_evidence(class_metrics)
+        horizon_mious.append(result[f"occupancy_miou/{timing}"])
+    result["occupancy_miou/future"] = _mean_evidence(horizon_mious[1:])
+    for name in ("vehicle", "pedestrian"):
+        class_id = SEMANTIC_IDS[name]
+        if class_id < logits.shape[2]:
+            result[f"dynamic_iou/{name}"] = result[f"occupancy_iou/class_{class_id}"]
+    return prediction, valid
+
+
+def _collision_metric(
+    waypoints: Tensor,
+    occupancy: Tensor,
+    valid_occupancy: Tensor,
+) -> MetricValue:
+    batch, count = waypoints.shape[:2]
+    height, width = occupancy.shape[-2:]
+    x = torch.floor(waypoints[..., 0] + width / 2).long()
+    y = torch.floor(waypoints[..., 1] + height / 2).long()
+    finite = torch.isfinite(waypoints).all(-1)
+    inside = finite & (x >= 0) & (x < width) & (y >= 0) & (y < height)
+    collisions = 0
+    denominator = 0
+    for batch_index in range(batch):
+        for waypoint_index in range(count):
+            if not bool(inside[batch_index, waypoint_index]):
+                continue
+            horizon = min(waypoint_index, occupancy.shape[1] - 1)
+            row, column = int(y[batch_index, waypoint_index]), int(x[batch_index, waypoint_index])
+            if not bool(valid_occupancy[batch_index, horizon, row, column]):
+                continue
+            denominator += 1
+            semantic_id = int(occupancy[batch_index, horizon, row, column])
+            collisions += semantic_id in (SEMANTIC_IDS["vehicle"], SEMANTIC_IDS["pedestrian"])
+    return _ratio(collisions, denominator)
+
+
+def _instruction_adherence(instruction: Any, waypoints: Tensor, ego_speed: Any) -> MetricValue:
+    if not isinstance(instruction, str) or waypoints.shape[1] == 0:
+        return MetricValue(None, 0.0, 0)
+    final = waypoints[:, -1]
+    valid = torch.isfinite(final).all(-1)
+    heading = torch.atan2(final[:, 1], final[:, 0])
+    threshold = math.radians(5.0)
+    if instruction == "turn left":
+        adheres = heading < -threshold
+    elif instruction == "turn right":
+        adheres = heading > threshold
+    elif instruction == "go straight":
+        adheres = heading.abs() <= threshold
+    elif instruction == "slow down" and isinstance(ego_speed, Tensor):
+        speed = ego_speed.to(waypoints.device).reshape(-1)
+        predicted_speed = torch.linalg.vector_norm(final, dim=-1) / waypoints.shape[1]
+        valid &= torch.isfinite(speed)
+        adheres = predicted_speed < speed
+    else:
+        return MetricValue(None, 0.0, 0)
+    return _ratio((adheres & valid).sum(), valid.sum())
+
+
 def compute_metrics(output: Any, batch: Any) -> MetricReport:
-    """Evaluate learned occupancy and waypoint heads, never controller commands."""
+    """Evaluate semantic occupancy and waypoint behavior, never copied score labels."""
     result: dict[str, MetricValue] = {}
     logits, target = _get(output, "occupancy_logits"), _get(batch, "occupancy_targets")
+    prediction = valid_occupancy = None
     if isinstance(logits, Tensor) and isinstance(target, Tensor):
-        if target.shape != logits.shape[:2] + logits.shape[3:]:
-            raise ValueError("occupancy targets must have shape [B,Horizon,Height,Width]")
-        target = target.to(logits.device)
-        prediction = logits.argmax(2)
-        valid = (target >= 0) & (target < logits.shape[2])
-        mask = _get(batch, "occupancy_mask")
-        if mask is not None:
-            if mask.shape != target.shape:
-                raise ValueError("occupancy_mask must match occupancy targets")
-            valid = valid & mask.to(device=logits.device, dtype=torch.bool)
-        class_values = []
-        for cls in range(logits.shape[2]):
-            intersection = ((prediction == cls) & (target == cls) & valid).sum()
-            union = (((prediction == cls) | (target == cls)) & valid).sum()
-            metric = _ratio(intersection, union)
-            result[f"occupancy_iou/class_{cls}"] = metric
-            if metric.value is not None:
-                class_values.append(metric.value)
-            for horizon in range(logits.shape[1]):
-                horizon_valid = valid[:, horizon]
-                timing = "current" if horizon == 0 else f"future_{horizon}"
-                result[f"occupancy_iou/{timing}/class_{cls}"] = _ratio(
-                    ((prediction[:, horizon] == cls) & (target[:, horizon] == cls) & horizon_valid).sum(),
-                    (((prediction[:, horizon] == cls) | (target[:, horizon] == cls)) & horizon_valid).sum(),
-                )
-        result["occupancy_miou"] = MetricValue(None if not class_values else sum(class_values) / len(class_values), float(sum(class_values)), len(class_values))
-        for name, cls in (("vehicle", 1), ("pedestrian", 2)):
-            if cls < logits.shape[2]:
-                result[f"dynamic_iou/{name}"] = result[f"occupancy_iou/class_{cls}"]
+        prediction, valid_occupancy = _occupancy_metrics(
+            result, logits, target, _get(batch, "occupancy_mask")
+        )
+
     waypoints, waypoint_targets = _get(output, "waypoints"), _get(batch, "waypoint_targets")
     if isinstance(waypoints, Tensor) and isinstance(waypoint_targets, Tensor):
         if waypoints.shape != waypoint_targets.shape or waypoints.ndim != 3 or waypoints.shape[-1] != 2:
             raise ValueError("waypoint targets must match [B,Waypoint,2]")
         waypoint_targets = waypoint_targets.to(waypoints.device)
         valid = torch.isfinite(waypoint_targets).all(-1)
-        mask = _get(batch, "waypoint_mask")
-        if mask is not None:
-            if mask.shape != valid.shape:
+        waypoint_mask = _get(batch, "waypoint_mask")
+        if waypoint_mask is not None:
+            if waypoint_mask.shape != valid.shape:
                 raise ValueError("waypoint_mask must match waypoint targets")
-            valid = valid & mask.to(device=waypoints.device, dtype=torch.bool)
+            valid &= waypoint_mask.to(device=waypoints.device, dtype=torch.bool)
         errors = torch.linalg.vector_norm(waypoints - waypoint_targets, dim=-1)
         result["ade"] = _ratio(errors[valid].sum(), valid.sum())
         if waypoints.shape[1] == 0:
             result["fde"] = MetricValue(None, 0.0, 0)
         else:
-            final_valid, final_errors = valid[:, -1], errors[:, -1]
-            result["fde"] = _ratio(final_errors[final_valid].sum(), final_valid.sum())
-    collisions = _get(batch, "collision_targets")
-    collision_predictions = _get(output, "collision_predictions")
-    if isinstance(collisions, Tensor) and isinstance(collision_predictions, Tensor):
-        if collisions.shape != collision_predictions.shape:
-            raise ValueError("collision_targets must match collision_predictions")
-        collisions = collisions.to(collision_predictions.device)
-        valid = torch.isfinite(collisions)
-        result["collision_proxy_rate"] = _ratio(((collision_predictions > 0) & (collisions > 0) & valid).sum(), valid.sum())
-    adherence = _get(batch, "instruction_adherence_targets")
-    if adherence is None:
-        adherence = _get(batch, "instruction_adherence")
-    if isinstance(adherence, Tensor):
-        valid = adherence >= 0
-        result["instruction_adherence_rate"] = _ratio((adherence[valid] > 0).sum(), valid.sum())
+            final_valid = valid[:, -1]
+            result["fde"] = _ratio(errors[:, -1][final_valid].sum(), final_valid.sum())
+
+    if isinstance(waypoints, Tensor):
+        result["instruction_adherence_rate"] = _instruction_adherence(
+            _get(batch, "instruction"), waypoints, _get(batch, "ego_speed")
+        )
+        if isinstance(prediction, Tensor) and isinstance(valid_occupancy, Tensor):
+            predicted_collision = _collision_metric(waypoints, prediction, valid_occupancy)
+            target_collision = _collision_metric(
+                waypoints, target.to(waypoints.device), valid_occupancy
+            )
+            result["collision_proxy_rate"] = predicted_collision
+            result["collision_proxy_rate/predicted"] = predicted_collision
+            result["collision_proxy_rate/target"] = target_collision
     return MetricReport(result)

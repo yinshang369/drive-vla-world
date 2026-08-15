@@ -28,7 +28,19 @@ def test_smoke_loss_decreases_and_writes_replayable_artifacts(tmp_path) -> None:
     restored = DriveVLAWorld(synthetic_model_config(), pretrained_backbone=False, feature_channels=4)
     restored.load_state_dict(checkpoint["model_state_dict"])
     assert checkpoint["parameter_changed"]
-    assert "result" in json.loads((tmp_path / "replay.json").read_text())["stages"]
+    replay = json.loads((tmp_path / "replay.json").read_text())
+    assert replay["stages"].index("evaluation") > replay["stages"].index("backward")
+    assert "result" in replay["stages"]
+    metrics = json.loads((tmp_path / "metrics.json").read_text())
+    required = {"occupancy_miou", "occupancy_miou/current", "occupancy_miou/future", "ade", "fde"}
+    assert required <= set(metrics["evaluation"])
+    assert all(set(metrics["evaluation"][key]) == {"value", "numerator", "denominator"} for key in required)
+    assert manifest["git_commit"]
+    assert manifest["optimizer"]["name"] == "Adam"
+    assert manifest["loss_config"]
+    assert manifest["fixture_identity"]["sample_content_hash"]
+    assert {"torch", "torchvision", "numpy"} <= set(manifest["package_versions"])
+    assert manifest["deterministic_settings"]["seed"] == 7
 
 
 def test_production_model_and_multitask_loss_backpropagate_on_synthetic_scene() -> None:

@@ -73,4 +73,3 @@ class RuntimeConfig:
             raise ValueError("batch_size must be positive")
         if self.gradient_accumulation_steps <= 0:
             raise ValueError("gradient_accumulation_steps must be positive")
-

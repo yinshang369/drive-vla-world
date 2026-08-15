@@ -29,6 +29,23 @@ class LiftSplatEncoder(nn.Module):
         """Return categorical depth probabilities normalized per pixel."""
         return torch.softmax(depth_logits, dim=2)
 
+    @staticmethod
+    def scale_intrinsics(
+        intrinsics: Tensor,
+        *,
+        input_size: tuple[int, int],
+        feature_size: tuple[int, int],
+    ) -> Tensor:
+        """Map full-resolution camera intrinsics into feature coordinates."""
+        input_height, input_width = input_size
+        feature_height, feature_width = feature_size
+        if min(input_height, input_width, feature_height, feature_width) <= 0:
+            raise ValueError("input and feature sizes must be positive")
+        scaled = intrinsics.clone()
+        scaled[..., 0, :] *= feature_width / input_width
+        scaled[..., 1, :] *= feature_height / input_height
+        return scaled
+
     def _frustum(self, height: int, width: int, device: torch.device, dtype: torch.dtype) -> Tensor:
         key = (height, width, device, dtype)
         cached = self._frustum_cache.get(key)
@@ -48,6 +65,7 @@ class LiftSplatEncoder(nn.Module):
         depth_logits: Tensor,
         intrinsics: Tensor,
         camera_to_ego: Tensor,
+        input_size: tuple[int, int] | None = None,
     ) -> Tensor:
         """Lift ``features[B,N,C,H,W]`` and return ``[B,C,H_bev,W_bev]``."""
         if features.ndim != 5:
@@ -65,7 +83,11 @@ class LiftSplatEncoder(nn.Module):
             raise ValueError("all inputs must share a device")
 
         rays = self._frustum(height, width, features.device, features.dtype)
-        inverse_intrinsics = torch.linalg.inv(intrinsics).to(dtype=features.dtype)
+        full_resolution = input_size or (height, width)
+        feature_intrinsics = self.scale_intrinsics(
+            intrinsics, input_size=full_resolution, feature_size=(height, width)
+        )
+        inverse_intrinsics = torch.linalg.inv(feature_intrinsics).to(dtype=features.dtype)
         camera_rays = torch.einsum("bnij,hwj->bnhwi", inverse_intrinsics, rays)
         depths = torch.arange(
             1, self.geometry.depth_bins + 1, device=features.device, dtype=features.dtype

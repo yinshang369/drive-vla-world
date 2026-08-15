@@ -1,8 +1,11 @@
 import torch
+from dataclasses import replace
 from importlib.resources import files
 from pathlib import Path
 
-from drive_vla_world.data.synthetic import SyntheticDataset, synthetic_scene_spec
+from drive_vla_world.data import synthetic
+from drive_vla_world.data.synthetic import SyntheticDataset, synthetic_model_config, synthetic_scene_spec
+from drive_vla_world.models.lift_splat import LiftSplatEncoder
 
 
 def test_synthetic_scene_is_seed_deterministic() -> None:
@@ -51,3 +54,45 @@ def test_scene_spec_drives_every_small_production_model_dimension() -> None:
     assert config.camera_count == scene["cameras"]
     assert config.waypoint_count == scene["waypoints"]
     assert len(scene["moving_objects"]) == 2
+
+
+def test_projected_vehicle_evidence_lifts_to_its_current_bev_cell() -> None:
+    """Drawing image evidence independently of the BEV object would move this mass."""
+    sample = SyntheticDataset(7, 1)[0]
+    scene = synthetic_scene_spec()
+    current = int(scene["frames"]) - 1
+    camera = 0
+    features = sample.cameras.images[:, current, camera : camera + 1, 0:1]
+    depth_logits = torch.full(
+        (1, 1, int(scene["depth_bins"]), int(scene["image_size"]), int(scene["image_size"])),
+        -40.0,
+    )
+    depth_logits[:, :, 0] = 40.0
+    encoder = LiftSplatEncoder(synthetic_model_config().geometry)
+    bev = encoder(
+        features,
+        depth_logits,
+        sample.cameras.intrinsics[:, current, camera : camera + 1],
+        sample.cameras.camera_to_ego[:, current, camera : camera + 1],
+        input_size=(int(scene["image_size"]), int(scene["image_size"])),
+    )
+    assert bev[0, 0, 6, 6].item() > 0.9
+
+
+def test_content_hash_covers_calibration_timestamps_labels_and_masks() -> None:
+    """Hashing only rendered images and occupancy misses replay-defining inputs."""
+    sample = SyntheticDataset(7, 1)[0]
+    baseline = synthetic.compute_sample_content_hash(sample)
+    changed_intrinsics = sample.cameras.intrinsics.clone()
+    changed_intrinsics[..., 0, 0] += 0.25
+    changed_cameras = type(sample.cameras)(
+        sample.cameras.images,
+        changed_intrinsics,
+        sample.cameras.camera_to_ego,
+        sample.cameras.timestamps,
+    )
+    assert synthetic.compute_sample_content_hash(replace(sample, cameras=changed_cameras, content_hash=None)) != baseline
+    changed_depth_mask = sample.depth_mask.clone()
+    changed_depth_mask[..., 0, 0] = ~changed_depth_mask[..., 0, 0]
+    assert synthetic.compute_sample_content_hash(replace(sample, depth_mask=changed_depth_mask, content_hash=None)) != baseline
+    assert synthetic.compute_sample_content_hash(replace(sample, instruction="turn right", content_hash=None)) != baseline

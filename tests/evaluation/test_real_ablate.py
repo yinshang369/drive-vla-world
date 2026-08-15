@@ -4,6 +4,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 from typer.testing import CliRunner
+import yaml
 
 from drive_vla_world.cli import app
 
@@ -90,3 +91,25 @@ def test_nuscenes_mini_cli_records_typed_data_failure_without_synthetic_fallback
     assert all(record["status"] == "failed_real_data" for record in records)
     assert all(record["source"] == "nuscenes_mini" and "reason" in record for record in records)
     assert "synthetic" not in json.dumps(records).lower()
+
+
+def test_train_config_then_evaluate_run_executes_fake_native_pipeline(tmp_path: Path, monkeypatch) -> None:
+    root = tmp_path / "native"
+    output = tmp_path / "runs"
+    _write_native_root(root)
+    monkeypatch.setenv("NUSCENES_ROOT", str(root))
+    config_path = tmp_path / "native.yaml"
+    config_path.write_text(yaml.safe_dump({
+        "source": "nuscenes_mini", "output": str(output), "epochs": 1, "max_steps": 1,
+        "gradient_accumulation_steps": 1, "amp": False, "device": "cpu", "seed": 7,
+        "feature_channels": 4, "freeze_backbone_epochs": 0,
+    }), encoding="utf-8")
+    trained = CliRunner().invoke(app, ["train", "--config", str(config_path)])
+    assert trained.exit_code == 0, trained.output
+    run_dir = Path(trained.output.split("run_dir=", 1)[1].strip().splitlines()[0])
+    assert (run_dir / "eligible_manifest.json").is_file() and (run_dir / "checkpoint.pt").is_file()
+    evaluated = CliRunner().invoke(app, ["evaluate", "--run", str(run_dir)])
+    assert evaluated.exit_code == 0, evaluated.output
+    report = json.loads((run_dir / "evaluation.json").read_text(encoding="utf-8"))
+    assert report["source"] == "nuscenes_mini" and report["sample_count"] > 0
+    assert (run_dir / "evaluation_report.md").is_file()

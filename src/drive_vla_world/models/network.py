@@ -74,7 +74,7 @@ class DriveVLAWorld(nn.Module):
             bev_frames.append(bev)
         warped = warp_bevs_to_current(torch.stack(bev_frames, dim=1), batch.ego_to_world, self.config.geometry)
         fused = self.temporal(warped) if self.temporal_enabled else warped[:, -1]
-        language = self.language(batch.instruction).expand(batch_size, -1) if self.language_enabled else torch.zeros(batch_size, flat_features.shape[1], device=images.device, dtype=images.dtype)
+        language = self.language(batch.instruction) if self.language_enabled else torch.zeros(batch_size, flat_features.shape[1], device=images.device, dtype=images.dtype)
         speed = torch.zeros(batch_size, 1, device=images.device, dtype=images.dtype) if batch.ego_speed is None else batch.ego_speed.to(device=images.device, dtype=images.dtype).reshape(batch_size, 1)
         conditioned = self.film(fused, torch.cat((language, self.ego_state(speed)), dim=1))
         output = ModelOutput(self.occupancy_head(conditioned), depth_logits, self.waypoint_head(conditioned))

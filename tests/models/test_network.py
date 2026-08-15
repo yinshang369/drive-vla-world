@@ -10,7 +10,7 @@ def _batch(instruction: str) -> ModelBatch:
     camera_to_ego = torch.eye(4).view(1, 1, 1, 4, 4).repeat(1, 3, 6, 1, 1)
     return ModelBatch(
         cameras=CameraBatch(images, intrinsics, camera_to_ego, torch.tensor([[0.0, 1.0, 2.0]])),
-        instruction=instruction,
+        instruction=(instruction,),
         ego_to_world=torch.eye(4).view(1, 1, 4, 4).repeat(1, 3, 1, 1),
         ego_speed=torch.tensor([[4.0]]),
     )
@@ -34,7 +34,7 @@ def test_left_and_right_instructions_produce_different_waypoints() -> None:
     batch = _batch("turn left")
     with torch.no_grad():
         left = model(batch).waypoints
-        right = model(batch.with_instruction("turn right")).waypoints
+        right = model(batch.with_instruction(("turn right",))).waypoints
     assert not torch.allclose(left, right)
 
 

@@ -72,4 +72,14 @@ def test_model_batch_rejects_ego_poses_with_mismatched_time_axis() -> None:
     """Truncating ego poses must not allow temporal fusion to use stale frames."""
     inputs = valid_camera_inputs()
     with pytest.raises(ValueError, match="ego_to_world must have shape"):
-        ModelBatch(CameraBatch(**inputs), "go straight", torch.eye(4).expand(1, 2, 4, 4))
+        ModelBatch(CameraBatch(**inputs), ("go straight",), torch.eye(4).expand(1, 2, 4, 4))
+
+
+def test_model_batch_requires_one_instruction_per_sample() -> None:
+    inputs = valid_camera_inputs()
+    cameras = CameraBatch(**inputs)
+    poses = torch.eye(4).expand(1, 3, 4, 4)
+    with pytest.raises(ValueError, match="one instruction per sample"):
+        ModelBatch(cameras, "go straight", poses)
+    with pytest.raises(ValueError, match="one instruction per sample"):
+        ModelBatch(cameras, ("go straight", "turn left"), poses)

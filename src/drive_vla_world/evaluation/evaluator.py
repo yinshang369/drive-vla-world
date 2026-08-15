@@ -9,6 +9,7 @@ import torch
 
 from .metrics import compute_metrics
 from drive_vla_world.training.checkpoints import load_checkpoint
+from drive_vla_world.config import GeometryConfig
 
 
 def _get(value: Any, name: str, default: Any = None) -> Any:
@@ -47,28 +48,39 @@ class Evaluator:
         if source not in {"synthetic", "nuscenes_mini"}: raise ValueError("source must be synthetic or nuscenes_mini")
         self.model, self.source, self.split_manifest_hash, self.checkpoint_hash = model, source, split_manifest_hash, checkpoint_hash
         self.device, self.warmup_steps = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu")), max(0, warmup_steps)
+        self.geometry = getattr(getattr(model, "config", None), "geometry", GeometryConfig())
 
     @classmethod
-    def from_checkpoint(cls, model: torch.nn.Module, checkpoint: str | Path, config: Mapping[str, Any], *, source: str, split_manifest: str | Path, device: str | None = None) -> "Evaluator":
+    def from_checkpoint(cls, model: torch.nn.Module, checkpoint: str | Path, config: Mapping[str, Any], *, source: str, split_manifest: str | Path, device: str | None = None, warmup_steps: int = 1) -> "Evaluator":
         """Validate weights before evaluation and derive provenance from bytes on disk."""
         checkpoint_path, split_path = Path(checkpoint), Path(split_manifest)
-        load_checkpoint(checkpoint_path, model, config)
-        return cls(model, source=source, checkpoint_hash=hashlib.sha256(checkpoint_path.read_bytes()).hexdigest(), split_manifest_hash=hashlib.sha256(split_path.read_bytes()).hexdigest(), device=device)
+        split_hash=hashlib.sha256(split_path.read_bytes()).hexdigest()
+        payload=load_checkpoint(checkpoint_path, model, config)
+        if payload.get("manifest_hash") is not None and payload["manifest_hash"] != split_hash:
+            raise ValueError("checkpoint eligible manifest hash does not match evaluation manifest")
+        return cls(model, source=source, checkpoint_hash=hashlib.sha256(checkpoint_path.read_bytes()).hexdigest(), split_manifest_hash=split_hash, device=device, warmup_steps=warmup_steps)
+
+    def _forward_with_timing(self, batch: Any) -> tuple[Any, float]:
+        if self.device.type == "cuda": torch.cuda.synchronize(self.device)
+        started=time.perf_counter(); output=self.model(batch)
+        if self.device.type == "cuda": torch.cuda.synchronize(self.device)
+        return output,time.perf_counter()-started
 
     def evaluate(self, data: Iterable[Any], *, output_dir: str | Path | None = None) -> dict[str, Any]:
-        self.model.to(self.device).eval(); totals: dict[str, list[float]] = {}; numerators: dict[str, float] = {}; denominators: dict[str, int] = {}; failures=[]; samples=0; latencies=[]
+        self.model.to(self.device).eval(); numerators: dict[str, float] = {}; denominators: dict[str, int] = {}; failures=[]; samples=0; latencies=[]; batch_sizes=[]
         if self.device.type == "cuda": torch.cuda.reset_peak_memory_stats(self.device)
         with torch.no_grad():
             for index, original in enumerate(data):
-                batch = _move(original, self.device); started=time.perf_counter(); output=self.model(batch)
-                if index >= self.warmup_steps: latencies.append(time.perf_counter()-started)
-                report=compute_metrics(output, batch).metrics; batch_size=_batch_size(batch)
+                batch = _move(original, self.device); output,elapsed=self._forward_with_timing(batch)
+                batch_size=_batch_size(batch); batch_sizes.append(batch_size)
+                if index >= self.warmup_steps: latencies.append(elapsed)
+                report=compute_metrics(output, batch, geometry=self.geometry).metrics
                 samples += batch_size
                 for name, metric in report.items():
                     numerators[name]=numerators.get(name,0.0)+metric.numerator; denominators[name]=denominators.get(name,0)+metric.denominator
                 scenes=_get(original,"scene_tokens") or tuple(f"{self.source}-scene-{index}" for _ in range(batch_size)); tokens=_get(original,"sample_tokens") or tuple(f"{self.source}-sample-{index}-{i}" for i in range(batch_size))
                 for item in range(batch_size):
-                    single = compute_metrics(_sample(output, item), _sample(batch, item)).metrics
+                    single = compute_metrics(_sample(output, item), _sample(batch, item), geometry=self.geometry).metrics
                     ade=single.get("ade"); collision=single.get("collision_proxy_rate"); dynamic=[v.value for k,v in single.items() if k.startswith("dynamic_iou/") and v.value is not None]
                     failures.append({"scene_token": scenes[item], "sample_token": tokens[item], "ade": ade.value if ade else None, "collision_proxy": collision.value if collision else None, "dynamic_iou": min(dynamic) if dynamic else None})
         metrics={}
@@ -79,7 +91,8 @@ class Evaluator:
         peak=torch.cuda.max_memory_allocated(self.device) if self.device.type == "cuda" else 0
         metrics["cuda_peak_memory_bytes"]={"value":float(peak),"numerator":float(peak),"validity_denominator":1,"source":self.source,"split_manifest_hash":self.split_manifest_hash,"checkpoint_hash":self.checkpoint_hash,"sample_count":samples}
         failures.sort(key=lambda f: (-(f["ade"] or 0), -(f["collision_proxy"] or 0), f["dynamic_iou"] if f["dynamic_iou"] is not None else 1))
-        result={"source":self.source,"split_manifest_hash":self.split_manifest_hash,"checkpoint_hash":self.checkpoint_hash,"sample_count":samples,"metrics":metrics,"failures":failures[:25]}
+        timing={"device":str(self.device),"timer":"perf_counter_cuda_synchronized" if self.device.type=="cuda" else "perf_counter","warmup_steps":self.warmup_steps,"batch_sizes":batch_sizes,"measured_batches":len(latencies)}
+        result={"source":self.source,"split_manifest_hash":self.split_manifest_hash,"checkpoint_hash":self.checkpoint_hash,"sample_count":samples,"timing_protocol":timing,"metrics":metrics,"failures":failures[:25]}
         if output_dir:
             path=Path(output_dir); path.mkdir(parents=True, exist_ok=True); (path/"evaluation.json").write_text(json.dumps(result,indent=2),encoding="utf-8"); (path/"failure_records.json").write_text(json.dumps(result["failures"],indent=2),encoding="utf-8")
         return result

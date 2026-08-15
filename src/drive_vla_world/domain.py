@@ -99,9 +99,10 @@ class ModelBatch:
     """Inputs and optional supervision for one model forward pass."""
 
     cameras: CameraBatch
-    instruction: str
+    instruction: Tuple[str, ...]
     ego_to_world: Tensor
     ego_speed: Optional[Tensor] = None
+    ego_yaw_rate: Optional[Tensor] = None
     occupancy_targets: Optional[Tensor] = None
     occupancy_mask: Optional[Tensor] = None
     depth_targets: Optional[Tensor] = None
@@ -109,7 +110,9 @@ class ModelBatch:
     waypoint_targets: Optional[Tensor] = None
     waypoint_mask: Optional[Tensor] = None
     collision_targets: Optional[Tensor] = None
+    collision_mask: Optional[Tensor] = None
     instruction_adherence_targets: Optional[Tensor] = None
+    instruction_adherence_mask: Optional[Tensor] = None
     content_hash: Optional[str] = None
     scene_tokens: Optional[Tuple[str, ...]] = None
     sample_tokens: Optional[Tuple[str, ...]] = None
@@ -117,6 +120,12 @@ class ModelBatch:
 
     def __post_init__(self) -> None:
         batch, steps = self.cameras.images.shape[:2]
+        if (
+            not isinstance(self.instruction, tuple)
+            or len(self.instruction) != batch
+            or any(not isinstance(value, str) or not value for value in self.instruction)
+        ):
+            raise ValueError("instruction must contain one instruction per sample")
         if not isinstance(self.ego_to_world, Tensor) or self.ego_to_world.shape != (batch, steps, 4, 4):
             raise ValueError("ego_to_world must have shape [B,T,4,4] matching cameras")
         if self.ego_to_world.device != self.cameras.images.device:
@@ -161,10 +170,14 @@ class ModelBatch:
             value = getattr(self, name)
             if value is not None and value.shape != (batch,):
                 raise ValueError(f"{name} must have shape [B]")
+        for name in ("collision_mask", "instruction_adherence_mask"):
+            value = getattr(self, name)
+            if value is not None and (not isinstance(value, Tensor) or value.dtype != torch.bool or value.shape != (batch,)):
+                raise ValueError(f"{name} must be a boolean mask with shape [B]")
+        if self.ego_yaw_rate is not None and (not isinstance(self.ego_yaw_rate, Tensor) or self.ego_yaw_rate.shape not in {(batch,), (batch, 1)}):
+            raise ValueError("ego_yaw_rate must have shape [B] or [B,1]")
 
-    def with_instruction(self, instruction: str) -> "ModelBatch":
-        if not instruction:
-            raise ValueError("instruction must be non-empty")
+    def with_instruction(self, instruction: Tuple[str, ...]) -> "ModelBatch":
         return replace(self, instruction=instruction)
 
 

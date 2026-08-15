@@ -17,11 +17,13 @@ def test_synthetic_scene_exercises_full_model_batch_contract() -> None:
     """Removing a camera, future label, sparse mask, or VLA target breaks smoke coverage."""
     sample = SyntheticDataset(7, 1)[0]
     assert sample.cameras.images.shape[:3] == (1, 3, 6)
-    assert sample.instruction == "turn left"
+    assert sample.instruction == ("turn left",)
     assert sample.occupancy_targets.shape[1] == 4
     assert sample.waypoint_targets.shape == (1, 6, 2)
     assert sample.depth_mask.dtype is torch.bool
     assert sample.depth_mask.any() and not sample.depth_mask.all()
+    assert synthetic_model_config().geometry.depth_centres == (1.0, 3.0)
+    assert sample.depth_targets[sample.depth_mask].unique().tolist() == [0]
     assert sample.collision_targets.tolist() == [0.0]
     assert sample.instruction_adherence_targets.tolist() == [1.0]
 
@@ -95,4 +97,4 @@ def test_content_hash_covers_calibration_timestamps_labels_and_masks() -> None:
     changed_depth_mask = sample.depth_mask.clone()
     changed_depth_mask[..., 0, 0] = ~changed_depth_mask[..., 0, 0]
     assert synthetic.compute_sample_content_hash(replace(sample, depth_mask=changed_depth_mask, content_hash=None)) != baseline
-    assert synthetic.compute_sample_content_hash(replace(sample, instruction="turn right", content_hash=None)) != baseline
+    assert synthetic.compute_sample_content_hash(replace(sample, instruction=("turn right",), content_hash=None)) != baseline

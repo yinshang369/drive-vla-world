@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import math
 from typing import Any, Mapping
 
 import torch
 from torch import Tensor
 
 from drive_vla_world.semantics import SEMANTIC_IDS
+from drive_vla_world.config import GeometryConfig
+from drive_vla_world.data.instructions import derive_instruction
 
 
 @dataclass(frozen=True)
@@ -93,11 +94,12 @@ def _collision_metric(
     waypoints: Tensor,
     occupancy: Tensor,
     valid_occupancy: Tensor,
+    geometry: GeometryConfig,
 ) -> MetricValue:
     batch, count = waypoints.shape[:2]
     height, width = occupancy.shape[-2:]
-    x = torch.floor(waypoints[..., 0] + width / 2).long()
-    y = torch.floor(waypoints[..., 1] + height / 2).long()
+    x = torch.floor((waypoints[..., 0] - geometry.x_bound[0]) / geometry.x_bound[2]).long()
+    y = torch.floor((waypoints[..., 1] - geometry.y_bound[0]) / geometry.y_bound[2]).long()
     finite = torch.isfinite(waypoints).all(-1)
     inside = finite & (x >= 0) & (x < width) & (y >= 0) & (y < height)
     collisions = 0
@@ -117,29 +119,23 @@ def _collision_metric(
 
 
 def _instruction_adherence(instruction: Any, waypoints: Tensor, ego_speed: Any) -> MetricValue:
-    if not isinstance(instruction, str) or waypoints.shape[1] == 0:
+    if not isinstance(instruction, (tuple, list)) or len(instruction) != waypoints.shape[0] or waypoints.shape[1] == 0:
         return MetricValue(None, 0.0, 0)
-    final = waypoints[:, -1]
-    valid = torch.isfinite(final).all(-1)
-    heading = torch.atan2(final[:, 1], final[:, 0])
-    threshold = math.radians(5.0)
-    if instruction == "turn left":
-        adheres = heading < -threshold
-    elif instruction == "turn right":
-        adheres = heading > threshold
-    elif instruction == "go straight":
-        adheres = heading.abs() <= threshold
-    elif instruction == "slow down" and isinstance(ego_speed, Tensor):
-        speed = ego_speed.to(waypoints.device).reshape(-1)
-        predicted_speed = torch.linalg.vector_norm(final, dim=-1) / waypoints.shape[1]
-        valid &= torch.isfinite(speed)
-        adheres = predicted_speed < speed
-    else:
-        return MetricValue(None, 0.0, 0)
-    return _ratio((adheres & valid).sum(), valid.sum())
+    speed = ego_speed.to(waypoints.device).reshape(-1) if isinstance(ego_speed, Tensor) else None
+    matches = 0
+    valid = 0
+    for index, token in enumerate(instruction):
+        if not torch.isfinite(waypoints[index]).all():
+            continue
+        current_speed = speed[index] if speed is not None and len(speed) == waypoints.shape[0] and torch.isfinite(speed[index]) else torch.tensor(0.0, device=waypoints.device)
+        predicted_speed = torch.linalg.vector_norm(waypoints[index, -1]) / waypoints.shape[1]
+        derived = derive_instruction(waypoints[index], torch.stack((current_speed, predicted_speed))).text
+        matches += derived == token
+        valid += 1
+    return _ratio(matches, valid)
 
 
-def compute_metrics(output: Any, batch: Any) -> MetricReport:
+def compute_metrics(output: Any, batch: Any, *, geometry: GeometryConfig = GeometryConfig()) -> MetricReport:
     """Evaluate semantic occupancy and waypoint behavior, never copied score labels."""
     result: dict[str, MetricValue] = {}
     logits, target = _get(output, "occupancy_logits"), _get(batch, "occupancy_targets")
@@ -173,9 +169,9 @@ def compute_metrics(output: Any, batch: Any) -> MetricReport:
             _get(batch, "instruction"), waypoints, _get(batch, "ego_speed")
         )
         if isinstance(prediction, Tensor) and isinstance(valid_occupancy, Tensor):
-            predicted_collision = _collision_metric(waypoints, prediction, valid_occupancy)
+            predicted_collision = _collision_metric(waypoints, prediction, valid_occupancy, geometry)
             target_collision = _collision_metric(
-                waypoints, target.to(waypoints.device), valid_occupancy
+                waypoints, target.to(waypoints.device), valid_occupancy, geometry
             )
             result["collision_proxy_rate"] = predicted_collision
             result["collision_proxy_rate/predicted"] = predicted_collision

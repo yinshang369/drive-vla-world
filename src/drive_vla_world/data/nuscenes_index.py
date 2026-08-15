@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Dict, Tuple, Union
 
 from .errors import CalibrationError, DatasetFileError, MissingTableError, UnsupportedVersionError
+from .paths import resolve_under_root as _resolve_under_root
 
 
 CAMERAS = ("CAM_FRONT", "CAM_FRONT_LEFT", "CAM_FRONT_RIGHT", "CAM_BACK", "CAM_BACK_LEFT", "CAM_BACK_RIGHT")
@@ -67,16 +68,6 @@ def _read_tables(root: Path, version: str) -> Dict[str, list]:
             raise MissingTableError("required table must contain a JSON list: sensor")
         tables["sensor"] = sensor_rows
     return tables
-
-
-def _resolve_under_root(root: Path, path: Path, label: str) -> Path:
-    """Resolve links/reparse points and reject any result outside the trusted root."""
-    resolved = path.resolve()
-    try:
-        resolved.relative_to(root)
-    except ValueError as exc:
-        raise DatasetFileError(f"{label} escapes configured root: {path}") from exc
-    return resolved
 
 
 def _by_token(rows: list, table: str) -> Dict[str, dict]:

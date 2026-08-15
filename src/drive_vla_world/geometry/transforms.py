@@ -26,15 +26,16 @@ def _validate_se3(transform: Tensor, name: str) -> None:
 
 def invert_se3(transform: Tensor) -> Tensor:
     """Invert one or more homogeneous transforms without leaving tensor code."""
-    _validate_se3(transform, "transform")
-    rotation = transform[..., :3, :3]
-    translation = transform[..., :3, 3:4]
-    inverse_rotation = rotation.transpose(-1, -2)
-    inverse_translation = -inverse_rotation @ translation
-    upper = torch.cat((inverse_rotation, inverse_translation), dim=-1)
-    bottom = torch.zeros_like(transform[..., 3:4, :])
-    bottom[..., 0, 3] = 1
-    return torch.cat((upper, bottom), dim=-2)
+    with torch.autocast(device_type=transform.device.type, enabled=False):
+        _validate_se3(transform, "transform")
+        rotation = transform[..., :3, :3]
+        translation = transform[..., :3, 3:4]
+        inverse_rotation = rotation.transpose(-1, -2)
+        inverse_translation = -inverse_rotation @ translation
+        upper = torch.cat((inverse_rotation, inverse_translation), dim=-1)
+        bottom = torch.zeros_like(transform[..., 3:4, :])
+        bottom[..., 0, 3] = 1
+        return torch.cat((upper, bottom), dim=-2)
 
 
 def compose_se3(a: Tensor, b: Tensor) -> Tensor:

@@ -3,6 +3,8 @@ from types import SimpleNamespace
 import json
 from pathlib import Path
 import pytest
+import hashlib
+import copy
 
 from drive_vla_world.training.trainer import Trainer
 
@@ -86,3 +88,64 @@ def test_max_steps_bounds_training_across_epochs(tmp_path) -> None:
     assert result.status == "completed"
     assert model.calls == 3
     assert result.metrics["steps"] == 3
+    checkpoint = torch.load(Path(result.run_dir) / "checkpoint.pt", map_location="cpu", weights_only=True)
+    assert checkpoint["epoch"] == 1
+    assert checkpoint["global_step"] == 3
+
+
+def test_trainer_persists_exact_eligible_manifest_and_aggregates_all_losses(tmp_path) -> None:
+    model = torch.nn.Linear(1, 1)
+    batches = [torch.tensor([[1.0]]), torch.tensor([[3.0]])]
+    eligible = {"eligible_samples": [{"sample_token": "a"}, {"sample_token": "b"}], "exclusions": {"edge": ["z"]}, "exclusion_counts": {"edge": 1}}
+
+    def loss_fn(output, batch, _weights):
+        value = batch.mean()
+        return SimpleNamespace(total=output.square().mean() + value, components={"tiny": value}, valid_counts={"tiny": int(value.item())})
+
+    result = Trainer({"source": "synthetic", "epochs": 1, "gradient_accumulation_steps": 1, "amp": False, "device": "cpu", "eligible_manifest": eligible}, artifact_root=tmp_path, model=model, train_data=batches, loss_fn=loss_fn).fit()
+    manifest_path = Path(result.run_dir) / "eligible_manifest.json"
+    assert json.loads(manifest_path.read_text(encoding="utf-8")) == eligible
+    exact_hash = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+    run_manifest = json.loads((Path(result.run_dir) / "manifest.json").read_text(encoding="utf-8"))
+    checkpoint = torch.load(Path(result.run_dir) / "checkpoint.pt", map_location="cpu", weights_only=True)
+    assert run_manifest["eligible_manifest_hash"] == exact_hash == checkpoint["manifest_hash"]
+    assert result.metrics["loss_components"] == {"tiny": 2.0}
+    assert result.metrics["valid_counts"] == {"tiny": 4}
+
+
+def test_interrupted_resume_matches_uninterrupted_training_with_accumulation(tmp_path) -> None:
+    torch.manual_seed(23)
+    initial = torch.nn.Linear(1, 1).state_dict()
+    batches = [torch.tensor([[value]]) for value in (1.0, 2.0, 3.0, 4.0)]
+    config = {"source": "synthetic", "seed": 17, "epochs": 2, "gradient_accumulation_steps": 2, "amp": False, "device": "cpu", "eligible_manifest": {"eligible_samples": [1, 2, 3, 4], "exclusions": {}, "exclusion_counts": {}}}
+
+    def ordinary(output, batch, _weights):
+        value = (output - batch).square().mean()
+        return SimpleNamespace(total=value, components={"tiny": value}, valid_counts={"tiny": 1})
+
+    full_model = torch.nn.Linear(1, 1); full_model.load_state_dict(copy.deepcopy(initial))
+    full = Trainer(config, artifact_root=tmp_path / "full", model=full_model, train_data=batches, loss_fn=ordinary).fit()
+    assert full.status == "completed"
+
+    calls = 0
+    def interrupting(output, batch, weights):
+        nonlocal calls
+        calls += 1
+        if calls == 4:
+            raise KeyboardInterrupt
+        return ordinary(output, batch, weights)
+
+    interrupted_model = torch.nn.Linear(1, 1); interrupted_model.load_state_dict(copy.deepcopy(initial))
+    interrupted = Trainer(config, artifact_root=tmp_path / "interrupted", model=interrupted_model, train_data=batches, loss_fn=interrupting).fit()
+    assert interrupted.status == "interrupted"
+    resume_path = Path(interrupted.run_dir) / "interrupted.pt"
+    interrupted_payload = torch.load(resume_path, map_location="cpu", weights_only=True)
+    assert interrupted_payload["global_step"] == 3
+    assert interrupted_payload["accumulation_step"] == 1
+
+    resumed_model = torch.nn.Linear(1, 1)
+    resumed = Trainer(config, artifact_root=tmp_path / "resumed", model=resumed_model, train_data=batches, loss_fn=ordinary, resume_from=resume_path).fit()
+    assert resumed.status == "completed"
+    assert resumed.metrics["steps"] == 8
+    for name, expected in full_model.state_dict().items():
+        assert torch.equal(resumed_model.state_dict()[name], expected)

@@ -56,3 +56,37 @@ def test_checkpoint_with_optimizer_round_trips_weights_only(tmp_path) -> None:
     model(torch.ones(1, 2)).sum().backward(); optimizer.step()
     path = save_checkpoint(tmp_path / "optimizer.pt", model, {"model": "tiny"}, epoch=1, optimizer=optimizer)
     assert "optimizer_state_dict" in torch.load(path, map_location="cpu", weights_only=True)
+
+
+def test_checkpoint_save_is_atomic_when_serialization_fails(tmp_path, monkeypatch) -> None:
+    """A failed save must not replace the last reloadable checkpoint with partial bytes."""
+    path = tmp_path / "atomic.pt"
+    path.write_bytes(b"known-good")
+
+    def fail_save(_payload, destination):
+        destination = destination.name if hasattr(destination, "write") else destination
+        __import__("pathlib").Path(destination).write_bytes(b"partial")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(torch, "save", fail_save)
+    with pytest.raises(OSError, match="disk full"):
+        save_checkpoint(path, torch.nn.Linear(1, 1), {"model": "tiny"}, epoch=0)
+    assert path.read_bytes() == b"known-good"
+
+
+def test_checkpoint_records_truthful_training_cursor(tmp_path) -> None:
+    path = save_checkpoint(
+        tmp_path / "cursor.pt",
+        torch.nn.Linear(1, 1),
+        {"model": "tiny"},
+        epoch=1,
+        global_step=3,
+        batch_in_epoch=1,
+        accumulation_step=1,
+        manifest_hash="a" * 64,
+    )
+    payload = torch.load(path, map_location="cpu", weights_only=True)
+    assert {key: payload[key] for key in ("epoch", "global_step", "batch_in_epoch", "accumulation_step")} == {
+        "epoch": 1, "global_step": 3, "batch_in_epoch": 1, "accumulation_step": 1
+    }
+    assert payload["manifest_hash"] == "a" * 64

@@ -60,19 +60,16 @@ def collate_model_batches(items: Sequence[object]) -> ModelBatch:
         instructions = []
         for item in items:
             size=item.cameras.images.shape[0]
-            if isinstance(item.instruction,str):
-                if size != 1: raise ValueError("batched ModelBatch instruction must contain one value per item")
-                instructions.append(item.instruction)
-            else:
-                if len(item.instruction) != size: raise ValueError("batched ModelBatch instruction must contain one value per item")
-                instructions.extend(item.instruction)
-    instruction_value = instructions[0] if len(instructions) == 1 else instructions
+            if not isinstance(item.instruction, tuple) or len(item.instruction) != size:
+                raise ValueError("batched ModelBatch instruction must contain one value per item")
+            instructions.extend(item.instruction)
+    instruction_value = tuple(instructions)
     return ModelBatch(CameraBatch(images, intrinsics, extrinsics, timestamps),
         instruction_value, torch.stack([item.ego_to_world.cpu() for item in items]) if unbatched else torch.cat([item.ego_to_world.cpu() for item in items]),
-        ego_speed=cat("ego_speed"), occupancy_targets=cat("occupancy_targets"), occupancy_mask=cat("occupancy_mask"),
+        ego_speed=cat("ego_speed"), ego_yaw_rate=cat("ego_yaw_rate"), occupancy_targets=cat("occupancy_targets"), occupancy_mask=cat("occupancy_mask"),
         depth_targets=cat("depth_targets"), depth_mask=cat("depth_mask"), waypoint_targets=cat("waypoint_targets"),
-        waypoint_mask=cat("waypoint_mask"), collision_targets=cat("collision_targets"),
-        instruction_adherence_targets=cat("instruction_adherence_targets"),
+        waypoint_mask=cat("waypoint_mask"), collision_targets=cat("collision_targets"), collision_mask=cat("collision_mask"),
+        instruction_adherence_targets=cat("instruction_adherence_targets"), instruction_adherence_mask=cat("instruction_adherence_mask"),
         scene_tokens=identities("scene_tokens", "scene_token"),
         sample_tokens=identities("sample_tokens", "sample_token"),
         content_hashes=identities("content_hashes", "content_hash"))

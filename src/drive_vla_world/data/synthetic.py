@@ -68,6 +68,7 @@ def synthetic_model_config() -> ModelConfig:
             x_bound=(-cells / 2, cells / 2, 1.0),
             y_bound=(-cells / 2, cells / 2, 1.0),
             depth_bins=int(scene["depth_bins"]),
+            depth_bound=(0.0, 4.0),
         ),
     )
 
@@ -175,8 +176,9 @@ class SyntheticDataset:
                     visible = torch.where(valid)[0]
                     if len(visible):
                         closest = visible[camera_points[visible, 2].argmin()]
-                        depth_bin = int(round(float(camera_points[closest, 2]))) - 1
-                        depth[0, time_index, camera_index, 0, 0] = max(0, min(depth_bin, int(scene["depth_bins"]) - 1))
+                        edges=torch.tensor(synthetic_model_config().geometry.depth_edges,dtype=camera_points.dtype)
+                        depth_bin=int((torch.bucketize(camera_points[closest,2],edges,right=True)-1).clamp(0,int(scene["depth_bins"])-1))
+                        depth[0, time_index, camera_index, 0, 0] = depth_bin
                         depth_mask[0, time_index, camera_index, 0, 0] = True
 
         occupancy = torch.full(
@@ -194,11 +196,11 @@ class SyntheticDataset:
         occupancy_mask[..., 0, :] = False
         waypoint_steps = torch.arange(1, waypoints + 1, dtype=torch.float32)
         waypoint_targets = torch.stack(
-            (waypoint_steps, -0.05 * torch.arange(waypoints, dtype=torch.float32) ** 2), dim=-1
+            (waypoint_steps, 0.05 * torch.arange(waypoints, dtype=torch.float32) ** 2), dim=-1
         ).unsqueeze(0)
         sample = ModelBatch(
             CameraBatch(images, intrinsics, camera_to_ego, timestamps),
-            str(scene["instruction"]),
+            (str(scene["instruction"]),),
             ego_to_world,
             ego_speed=torch.tensor([[4.0]]),
             occupancy_targets=occupancy,

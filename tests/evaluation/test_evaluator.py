@@ -49,3 +49,24 @@ def test_failure_ranking_uses_each_sample_not_the_batch_average(tmp_path):
     report = Evaluator(Model(), source="synthetic", split_manifest_hash="s", checkpoint_hash="c").evaluate([batch], output_dir=tmp_path)
     assert [item["sample_token"] for item in report["failures"]] == ["b", "a"]
     assert [item["ade"] for item in report["failures"]] == [4.0, 1.0]
+
+
+def test_evaluator_records_reproducible_cpu_latency_protocol(tmp_path):
+    batch = {"waypoint_targets": torch.zeros(1, 1, 2)}
+    report = Evaluator(ConstantModel(), source="synthetic", split_manifest_hash="s", checkpoint_hash="c", device="cpu", warmup_steps=0).evaluate([batch], output_dir=tmp_path)
+    assert report["timing_protocol"] == {
+        "device": "cpu",
+        "timer": "perf_counter",
+        "warmup_steps": 0,
+        "batch_sizes": [1],
+        "measured_batches": 1,
+    }
+
+
+def test_cuda_timing_synchronizes_before_and_after_forward(monkeypatch):
+    events = []
+    evaluator = Evaluator(ConstantModel(), source="synthetic", split_manifest_hash="s", checkpoint_hash="c", device="cpu", warmup_steps=0)
+    evaluator.device = torch.device("cuda")
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda _device=None: events.append("sync"))
+    evaluator._forward_with_timing(None)
+    assert events == ["sync", "sync"]

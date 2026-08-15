@@ -16,20 +16,22 @@ from drive_vla_world.data.rasterize import rasterize_map_and_boxes
 from drive_vla_world.data.targets import future_waypoints
 from drive_vla_world.data.instructions import derive_instruction
 from drive_vla_world.data.depth import project_lidar_depth
+from drive_vla_world.data.paths import resolve_under_root
 from drive_vla_world.geometry.augmentation import update_intrinsics
 from drive_vla_world.geometry.transforms import invert_se3
+from drive_vla_world.semantics import SEMANTIC_IDS
 
 CAMERAS=("CAM_FRONT","CAM_FRONT_LEFT","CAM_FRONT_RIGHT","CAM_BACK","CAM_BACK_LEFT","CAM_BACK_RIGHT")
 @dataclass(frozen=True)
 class TemporalSample:
     images: torch.Tensor; intrinsics: torch.Tensor; camera_to_ego: torch.Tensor; timestamps: torch.Tensor; instruction: str; ego_to_world: torch.Tensor
-    ego_speed: torch.Tensor|None=None; occupancy_targets: torch.Tensor|None=None; occupancy_mask: torch.Tensor|None=None; depth_targets: torch.Tensor|None=None; depth_mask: torch.Tensor|None=None; waypoint_targets: torch.Tensor|None=None; waypoint_mask: torch.Tensor|None=None; collision_targets: torch.Tensor|None=None; instruction_adherence_targets: torch.Tensor|None=None
+    ego_speed: torch.Tensor|None=None; ego_yaw_rate: torch.Tensor|None=None; occupancy_targets: torch.Tensor|None=None; occupancy_mask: torch.Tensor|None=None; depth_targets: torch.Tensor|None=None; depth_mask: torch.Tensor|None=None; waypoint_targets: torch.Tensor|None=None; waypoint_mask: torch.Tensor|None=None; collision_targets: torch.Tensor|None=None; collision_mask: torch.Tensor|None=None; instruction_adherence_targets: torch.Tensor|None=None; instruction_adherence_mask: torch.Tensor|None=None
     scene_token: str=""; sample_token: str=""; content_hash: str=""
 
 def _tables(root: Path, version: str) -> dict:
     out={}
     for name in ("sample","sample_data","calibrated_sensor","ego_pose","sample_annotation","instance","category","scene","log"):
-        path=root/version/f"{name}.json"
+        path=resolve_under_root(root,root/version/f"{name}.json",f"required table {name}",require_file=True)
         try: out[name]={row["token"]:row for row in json.loads(path.read_text())}
         except (OSError, ValueError, KeyError) as exc: raise MissingTableError(f"invalid required table {name}: {path}") from exc
     return out
@@ -44,7 +46,7 @@ def _pose(row: dict, token: str) -> torch.Tensor:
     except (KeyError, ValueError, TypeError) as exc: raise CalibrationError(f"invalid pose/calibration {token}") from exc
 
 def _map_tables(root: Path, location: str) -> dict[str, dict]:
-    path = root / "maps" / "expansion" / f"{location}.json"
+    path = resolve_under_root(root, root / "maps" / "expansion" / f"{location}.json", f"map {location}", require_file=True)
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
         return {name: {row["token"]: row for row in payload[name]} for name in ("node", "polygon", "drivable_area")}
@@ -104,9 +106,9 @@ def _boxes_in_current_ego(tables: dict, sample: dict, current_ego_to_world: torc
 def _temporal_content_hash(sample: TemporalSample) -> str:
     digest = hashlib.sha256()
     for name in (
-        "images", "intrinsics", "camera_to_ego", "timestamps", "instruction", "ego_to_world", "ego_speed",
+        "images", "intrinsics", "camera_to_ego", "timestamps", "instruction", "ego_to_world", "ego_speed", "ego_yaw_rate",
         "occupancy_targets", "occupancy_mask", "depth_targets", "depth_mask", "waypoint_targets", "waypoint_mask",
-        "collision_targets", "instruction_adherence_targets", "scene_token", "sample_token",
+        "collision_targets", "collision_mask", "instruction_adherence_targets", "instruction_adherence_mask", "scene_token", "sample_token",
     ):
         value: Any = getattr(sample, name)
         digest.update(name.encode("utf-8"))
@@ -116,6 +118,39 @@ def _temporal_content_hash(sample: TemporalSample) -> str:
         else:
             digest.update(json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8"))
     return digest.hexdigest()
+
+def _lidar_reference(tables: dict, row: dict) -> tuple[torch.Tensor, float, dict]:
+    """Return the documented LIDAR_TOP keyframe pose and timestamp in seconds."""
+    lidar = tables["sample_data"].get(row.get("data", {}).get("LIDAR_TOP"))
+    if lidar is None:
+        raise DatasetFileError(f"{row.get('token')} lidar missing sample_data")
+    pose_row = tables["ego_pose"].get(lidar.get("ego_pose_token"))
+    timestamp = lidar.get("timestamp")
+    if pose_row is None or not isinstance(timestamp, int):
+        raise CalibrationError(f"{row.get('token')} lidar reference pose/timestamp is invalid")
+    return _pose(pose_row, str(lidar.get("ego_pose_token"))), timestamp / 1e6, lidar
+
+def _motion_rates(poses: Sequence[torch.Tensor], timestamps: Sequence[float]) -> tuple[torch.Tensor, torch.Tensor]:
+    """Derive interval translation speeds in m/s and signed yaw rates in rad/s."""
+    speeds=[]; yaw_rates=[]
+    for previous, current, start, end in zip(poses, poses[1:], timestamps, timestamps[1:]):
+        delta=end-start
+        if delta <= 0: raise CalibrationError("lidar reference timestamps must be strictly increasing")
+        speeds.append(torch.linalg.vector_norm(current[:2,3]-previous[:2,3])/delta)
+        previous_yaw=torch.atan2(previous[1,0],previous[0,0]); current_yaw=torch.atan2(current[1,0],current[0,0])
+        yaw_delta=torch.atan2(torch.sin(current_yaw-previous_yaw),torch.cos(current_yaw-previous_yaw))
+        yaw_rates.append(yaw_delta/delta)
+    return torch.stack(speeds),torch.stack(yaw_rates)
+
+def _collision_label(waypoints: torch.Tensor, occupancy: torch.Tensor, config: ModelConfig) -> torch.Tensor:
+    geometry=config.geometry; collisions=[]
+    for index,point in enumerate(waypoints):
+        column=math.floor((float(point[0])-geometry.x_bound[0])/geometry.x_bound[2])
+        row=math.floor((float(point[1])-geometry.y_bound[0])/geometry.y_bound[2])
+        if 0 <= row < occupancy.shape[-2] and 0 <= column < occupancy.shape[-1]:
+            semantic=int(occupancy[min(index,occupancy.shape[0]-1),row,column])
+            collisions.append(semantic in (SEMANTIC_IDS["vehicle"],SEMANTIC_IDS["pedestrian"]))
+    return torch.tensor(float(any(collisions)),dtype=torch.float32)
 
 class NuScenesTemporalDataset:
     def __init__(self,index=None,manifest=None,split: str|None=None,config: ModelConfig=ModelConfig(),*,model_batches: Sequence[ModelBatch]=()):
@@ -146,31 +181,22 @@ class NuScenesTemporalDataset:
     def from_model_batches(cls,batches: Sequence[ModelBatch],*,config: ModelConfig): return cls(config=config,model_batches=tuple(batches))
     def __len__(self): return len(self._anchors)
     def _file(self, filename, token, label):
-        path=(self.index.root/str(filename)).resolve()
-        if not path.is_file(): raise DatasetFileError(f"{token} {label} missing: {path}")
-        try: path.relative_to(self.index.root.resolve())
-        except ValueError as exc: raise DatasetFileError(f"{token} {label} escapes root: {path}") from exc
-        return path
+        return resolve_under_root(self.index.root,self.index.root/str(filename),f"{token} {label}",require_file=True)
     def __getitem__(self,pos):
         if self._batches:
             batch_index,row_index=self._anchors[pos]; v=self._batches[batch_index]; size=v.cameras.images.shape[0]
-            if isinstance(v.instruction,str):
-                if size != 1: raise ValueError("batched ModelBatch instruction must contain one value per item")
-                instruction=v.instruction
-            else:
-                if len(v.instruction) != size: raise ValueError("batched ModelBatch instruction must contain one value per item")
-                instruction=v.instruction[row_index]
+            if not isinstance(v.instruction, tuple) or len(v.instruction) != size:
+                raise ValueError("batched ModelBatch instruction must contain one value per item")
+            instruction=v.instruction[row_index]
             scene_token = v.scene_tokens[row_index] if v.scene_tokens is not None else ""
             sample_token = v.sample_tokens[row_index] if v.sample_tokens is not None else ""
             content_hash = v.content_hashes[row_index] if v.content_hashes is not None else ((v.content_hash or "") if size == 1 else "")
-            return TemporalSample(v.cameras.images[row_index],v.cameras.intrinsics[row_index],v.cameras.camera_to_ego[row_index],v.cameras.timestamps[row_index],instruction,v.ego_to_world[row_index],None if v.ego_speed is None else v.ego_speed[row_index],None if v.occupancy_targets is None else v.occupancy_targets[row_index],None if v.occupancy_mask is None else v.occupancy_mask[row_index],None if v.depth_targets is None else v.depth_targets[row_index],None if v.depth_mask is None else v.depth_mask[row_index],None if v.waypoint_targets is None else v.waypoint_targets[row_index],None if v.waypoint_mask is None else v.waypoint_mask[row_index],None if v.collision_targets is None else v.collision_targets[row_index],None if v.instruction_adherence_targets is None else v.instruction_adherence_targets[row_index],scene_token,sample_token,content_hash)
+            return TemporalSample(images=v.cameras.images[row_index],intrinsics=v.cameras.intrinsics[row_index],camera_to_ego=v.cameras.camera_to_ego[row_index],timestamps=v.cameras.timestamps[row_index],instruction=instruction,ego_to_world=v.ego_to_world[row_index],ego_speed=None if v.ego_speed is None else v.ego_speed[row_index],ego_yaw_rate=None if v.ego_yaw_rate is None else v.ego_yaw_rate[row_index],occupancy_targets=None if v.occupancy_targets is None else v.occupancy_targets[row_index],occupancy_mask=None if v.occupancy_mask is None else v.occupancy_mask[row_index],depth_targets=None if v.depth_targets is None else v.depth_targets[row_index],depth_mask=None if v.depth_mask is None else v.depth_mask[row_index],waypoint_targets=None if v.waypoint_targets is None else v.waypoint_targets[row_index],waypoint_mask=None if v.waypoint_mask is None else v.waypoint_mask[row_index],collision_targets=None if v.collision_targets is None else v.collision_targets[row_index],collision_mask=None if v.collision_mask is None else v.collision_mask[row_index],instruction_adherence_targets=None if v.instruction_adherence_targets is None else v.instruction_adherence_targets[row_index],instruction_adherence_mask=None if v.instruction_adherence_mask is None else v.instruction_adherence_mask[row_index],scene_token=scene_token,sample_token=sample_token,content_hash=content_hash)
         anchor=self.t["sample"][self._anchors[pos]]; samples=self.t["sample"]; chain=[anchor]
         while len(chain)<self.config.historical_frames: chain.insert(0,samples[chain[0]["prev"]])
         images=[]; ks=[]; es=[]; ts=[]; poses=[]; depth=[]; dmask=[]
         for row in chain:
-            lidar_token=row.get("data",{}).get("LIDAR_TOP")
-            lidar_row=self.t["sample_data"].get(lidar_token)
-            if not lidar_row: raise DatasetFileError(f"{row['token']} lidar missing sample_data")
+            lidar_ego_to_world, lidar_timestamp, lidar_row = _lidar_reference(self.t,row)
             lidar_path=self._file(lidar_row.get("filename"),row['token'],"lidar")
             try:
                 lidar=np.fromfile(lidar_path,dtype=np.float32)
@@ -180,10 +206,7 @@ class NuScenesTemporalDataset:
             if not lidar_cal: raise CalibrationError(f"{row['token']} lidar missing calibration")
             lidar_to_ego=_pose(lidar_cal,str(lidar_row.get("calibrated_sensor_token")))
             points=torch.from_numpy(lidar.reshape(-1,5)[:,:3].copy())
-            lidar_pose_row=self.t["ego_pose"].get(lidar_row.get("ego_pose_token"))
-            if not lidar_pose_row: raise CalibrationError(f"{row['token']} lidar missing ego pose")
-            lidar_ego_to_world=_pose(lidar_pose_row,str(lidar_row.get("ego_pose_token")))
-            pose=None; frame_images=[]; frame_k=[]; frame_e=[]; frame_d=[]; frame_m=[]
+            frame_images=[]; frame_k=[]; frame_e=[]; frame_d=[]; frame_m=[]
             for channel in CAMERAS:
                 sd=self.t["sample_data"].get(row["data"].get(channel))
                 if not sd: raise DatasetFileError(f"{row['token']} {channel} missing sample_data")
@@ -195,24 +218,22 @@ class NuScenesTemporalDataset:
                         im=original.resize((self.config.image_width,self.config.image_height)); frame_images.append(torch.from_numpy(np.asarray(im).copy()).permute(2,0,1).float()/255)
                     K=update_intrinsics(torch.tensor(cal["camera_intrinsic"],dtype=torch.float32),(self.config.image_width/original_width,self.config.image_height/original_height),(0.,0.),False)
                 except (OSError, ValueError) as exc: raise DatasetFileError(f"{row['token']} {channel} corrupt image") from exc
-                camera_to_ego=_pose(cal,str(sd.get("calibrated_sensor_token"))); pose=_pose(pr,str(sd.get("ego_pose_token")))
+                camera_to_sensor_ego=_pose(cal,str(sd.get("calibrated_sensor_token"))); camera_ego_to_world=_pose(pr,str(sd.get("ego_pose_token")))
+                camera_to_reference=invert_se3(lidar_ego_to_world) @ camera_ego_to_world @ camera_to_sensor_ego
                 h,w=max(1,self.config.image_height//16),max(1,self.config.image_width//16)
                 feature_k=update_intrinsics(K,(w/self.config.image_width,h/self.config.image_height),(0.,0.),False)
-                lidar_to_camera=invert_se3(camera_to_ego) @ invert_se3(pose) @ lidar_ego_to_world @ lidar_to_ego
-                target=project_lidar_depth(points,feature_k,lidar_to_camera,(h,w),self.config.geometry.depth_bins)
-                frame_k.append(K); frame_e.append(camera_to_ego); frame_d.append(target.bins); frame_m.append(target.valid)
-            images.append(torch.stack(frame_images));ks.append(torch.stack(frame_k));es.append(torch.stack(frame_e));ts.append(float(row["timestamp"])/1e6);poses.append(pose);depth.append(torch.stack(frame_d));dmask.append(torch.stack(frame_m))
+                lidar_to_camera=invert_se3(camera_to_sensor_ego) @ invert_se3(camera_ego_to_world) @ lidar_ego_to_world @ lidar_to_ego
+                target=project_lidar_depth(points,feature_k,lidar_to_camera,(h,w),self.config.geometry)
+                frame_k.append(K); frame_e.append(camera_to_reference); frame_d.append(target.bins); frame_m.append(target.valid)
+            images.append(torch.stack(frame_images));ks.append(torch.stack(frame_k));es.append(torch.stack(frame_e));ts.append(lidar_timestamp);poses.append(lidar_ego_to_world);depth.append(torch.stack(frame_d));dmask.append(torch.stack(frame_m))
         future=[]; cur=anchor
         for _ in range(3): cur=samples[cur["next"]]; future.append(cur)
         target_rows=[anchor]+future
-        target_poses=[]
-        for row in target_rows:
-            front_data=self.t["sample_data"].get(row["data"].get(CAMERAS[0]))
-            pose_row=self.t["ego_pose"].get(front_data.get("ego_pose_token")) if front_data else None
-            if pose_row is None: raise CalibrationError(f"{row['token']} missing current/future ego pose")
-            target_poses.append(_pose(pose_row,row["token"]))
+        references=[_lidar_reference(self.t,row) for row in target_rows]
+        target_poses=[reference[0] for reference in references]
+        target_timestamps=[reference[1] for reference in references]
         current_ego_to_world=target_poses[0]
-        wp=future_waypoints([(target_pose,float(row["timestamp"])/1e6) for row,target_pose in zip(target_rows,target_poses)],0)
+        wp=future_waypoints(list(zip(target_poses,target_timestamps)),0)
         try:
             scene=self.t["scene"][anchor["scene_token"]]; log=self.t["log"][scene["log_token"]]; location=log["location"]
         except (KeyError, TypeError) as exc:
@@ -221,6 +242,11 @@ class NuScenesTemporalDataset:
         map_polygons=_drivable_polygons(self._map_cache[location],current_ego_to_world)
         boxes=[_boxes_in_current_ego(self.t,row,current_ego_to_world) for row in target_rows]
         occ=rasterize_map_and_boxes(map_polygons,boxes,self.config.geometry)
-        instruction=derive_instruction(wp,torch.tensor([0.,0.])).text
-        sample=TemporalSample(torch.stack(images),torch.stack(ks),torch.stack(es),torch.tensor(ts),instruction,torch.stack(poses),torch.tensor([0.]),occ,torch.ones_like(occ,dtype=torch.bool),torch.stack(depth),torch.stack(dmask),wp,torch.ones(6,dtype=torch.bool),torch.tensor(0.),torch.tensor(1.),anchor["scene_token"],anchor["token"])
+        historical_speeds,historical_yaw_rates=_motion_rates(poses,ts)
+        future_speeds,_=_motion_rates(target_poses,target_timestamps)
+        instruction_speeds=torch.cat((historical_speeds[-1:],future_speeds))
+        instruction=derive_instruction(wp,instruction_speeds).text
+        collision=_collision_label(wp,occ,self.config)
+        adherence=torch.tensor(float(derive_instruction(wp,instruction_speeds).text==instruction),dtype=torch.float32)
+        sample=TemporalSample(images=torch.stack(images),intrinsics=torch.stack(ks),camera_to_ego=torch.stack(es),timestamps=torch.tensor(ts),instruction=instruction,ego_to_world=torch.stack(poses),ego_speed=historical_speeds[-1],ego_yaw_rate=historical_yaw_rates[-1],occupancy_targets=occ,occupancy_mask=torch.ones_like(occ,dtype=torch.bool),depth_targets=torch.stack(depth),depth_mask=torch.stack(dmask),waypoint_targets=wp,waypoint_mask=torch.ones(6,dtype=torch.bool),collision_targets=collision,collision_mask=torch.tensor(True),instruction_adherence_targets=adherence,instruction_adherence_mask=torch.tensor(True),scene_token=anchor["scene_token"],sample_token=anchor["token"])
         return replace(sample,content_hash=_temporal_content_hash(sample))

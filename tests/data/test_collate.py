@@ -14,7 +14,7 @@ def test_collate_stacks_unbatched_model_batches_and_preserves_metadata() -> None
     assert batch.cameras.images.shape == (2, 3, 6, 3, 16, 16)
     assert batch.ego_to_world.shape == (2, 3, 4, 4)
     assert batch.waypoint_targets.shape == (2, 6, 2)
-    assert batch.instruction == ["turn left", "turn left"]
+    assert batch.instruction == ("turn left", "turn left")
     assert batch.content_hashes == (items[0].content_hash, items[1].content_hash)
 
 
@@ -45,7 +45,7 @@ def test_from_model_batches_flattens_every_row_with_aligned_metadata() -> None:
     source = SyntheticDataset(8, 2)
     batched = collate_model_batches([
         replace(source[0], scene_tokens=("scene-a",), sample_tokens=("sample-a",), content_hashes=("hash-a",)),
-        replace(source[1], instruction="go straight", scene_tokens=("scene-b",), sample_tokens=("sample-b",), content_hashes=("hash-b",)),
+        replace(source[1], instruction=("go straight",), scene_tokens=("scene-b",), sample_tokens=("sample-b",), content_hashes=("hash-b",)),
     ])
     items = NuScenesTemporalDataset.from_model_batches([batched], config=synthetic_model_config())
 

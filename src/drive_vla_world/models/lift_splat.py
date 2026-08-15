@@ -29,6 +29,10 @@ class LiftSplatEncoder(nn.Module):
         """Return categorical depth probabilities normalized per pixel."""
         return torch.softmax(depth_logits, dim=2)
 
+    def depth_centres(self, *, device: torch.device, dtype: torch.dtype) -> Tensor:
+        """Return the shared physical categorical-depth representatives."""
+        return torch.tensor(self.geometry.depth_centres, device=device, dtype=dtype)
+
     @staticmethod
     def scale_intrinsics(
         intrinsics: Tensor,
@@ -89,9 +93,7 @@ class LiftSplatEncoder(nn.Module):
         )
         inverse_intrinsics = torch.linalg.inv(feature_intrinsics).to(dtype=features.dtype)
         camera_rays = torch.einsum("bnij,hwj->bnhwi", inverse_intrinsics, rays)
-        depths = torch.arange(
-            1, self.geometry.depth_bins + 1, device=features.device, dtype=features.dtype
-        )
+        depths = self.depth_centres(device=features.device, dtype=features.dtype)
         camera_points = camera_rays.unsqueeze(2) * depths.view(1, 1, -1, 1, 1, 1)
         rotation = camera_to_ego[..., :3, :3].to(dtype=features.dtype)
         translation = camera_to_ego[..., :3, 3].to(dtype=features.dtype)

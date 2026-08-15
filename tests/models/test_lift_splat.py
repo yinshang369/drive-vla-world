@@ -64,3 +64,10 @@ def test_feature_scale_intrinsics_preserve_normalized_input_ray() -> None:
     input_ray = torch.linalg.inv(intrinsics[0, 0]) @ input_pixel
     feature_ray = torch.linalg.inv(scaled[0, 0]) @ feature_pixel
     assert torch.allclose(feature_ray, input_ray, atol=1e-6)
+
+
+def test_lift_uses_the_same_metric_depth_centres_as_lidar_targets() -> None:
+    """Replacing physical centres with 1..D changes the lifted metre for every class."""
+    geometry = GeometryConfig(depth_bins=4, depth_bound=(2.0, 10.0))
+    encoder = LiftSplatEncoder(geometry)
+    assert encoder.depth_centres(device=torch.device("cpu"), dtype=torch.float32).tolist() == [3.0, 5.0, 7.0, 9.0]

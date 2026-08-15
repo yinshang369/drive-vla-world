@@ -132,11 +132,10 @@ class ModelBatch:
         self._validate_supervision(batch, steps)
 
     def _validate_supervision(self, batch: int, steps: int) -> None:
-        device = self.cameras.images.device
         for name in ("occupancy_targets", "depth_targets", "waypoint_targets", "collision_targets", "instruction_adherence_targets"):
             value = getattr(self, name)
-            if value is not None and (not isinstance(value, Tensor) or value.device != device):
-                raise ValueError(f"{name} must be a tensor on the camera device")
+            if value is not None and not isinstance(value, Tensor):
+                raise ValueError(f"{name} must be a tensor")
         if self.occupancy_targets is not None and (self.occupancy_targets.ndim != 4 or self.occupancy_targets.shape[0] != batch):
             raise ValueError("occupancy_targets must have shape [B,Horizon,Height,Width]")
         if self.depth_targets is not None and (self.depth_targets.ndim != 5 or self.depth_targets.shape[:3] != (batch, steps, 6)):
@@ -146,7 +145,7 @@ class ModelBatch:
         for target_name, mask_name in (("occupancy_targets", "occupancy_mask"), ("depth_targets", "depth_mask"), ("waypoint_targets", "waypoint_mask")):
             target, mask = getattr(self, target_name), getattr(self, mask_name)
             expected_shape = target.shape[:-1] if target_name == "waypoint_targets" and target is not None else (target.shape if target is not None else None)
-            if mask is not None and (target is None or not isinstance(mask, Tensor) or mask.device != device or mask.dtype != torch.bool or mask.shape != expected_shape):
+            if mask is not None and (target is None or not isinstance(mask, Tensor) or mask.dtype != torch.bool or mask.shape != expected_shape):
                 raise ValueError(f"{mask_name} must be a boolean mask matching {target_name}")
         for name in ("collision_targets", "instruction_adherence_targets"):
             value = getattr(self, name)

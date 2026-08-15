@@ -35,3 +35,28 @@ def test_object_style_metrics_use_explicit_batch_targets():
     assert report.metrics["occupancy_miou"].value == 1.0
     assert report.metrics["collision_proxy_rate"].denominator == 1
     assert report.metrics["instruction_adherence_rate"].value == 1.0
+
+
+def test_metrics_emit_current_and_each_future_horizon_key():
+    output = {"occupancy_logits": torch.zeros(1, 3, 2, 1, 1)}
+    batch = {"occupancy_targets": torch.zeros(1, 3, 1, 1, dtype=torch.long)}
+    metrics = compute_metrics(output, batch).metrics
+    assert "occupancy_iou/current/class_0" in metrics
+    assert "occupancy_iou/future_1/class_0" in metrics
+    assert "occupancy_iou/future_2/class_0" in metrics
+
+
+def test_mapping_with_no_waypoint_horizon_returns_empty_fde_evidence():
+    report = compute_metrics({"waypoints": torch.empty(1, 0, 2)}, {"waypoint_targets": torch.empty(1, 0, 2)})
+    assert report.metrics["fde"].value is None
+    assert report.metrics["fde"].denominator == 0
+
+
+@torch.no_grad()
+def test_metrics_move_cpu_object_targets_to_cuda_prediction_when_available():
+    if not torch.cuda.is_available():
+        return
+    cameras = CameraBatch(torch.zeros(1, 1, 6, 3, 2, 2, device="cuda"), torch.eye(3, device="cuda").expand(1, 1, 6, 3, 3), torch.eye(4, device="cuda").expand(1, 1, 6, 4, 4), torch.zeros(1, 1, device="cuda"))
+    batch = ModelBatch(cameras, "go straight", torch.eye(4, device="cuda").view(1, 1, 4, 4), occupancy_targets=torch.zeros(1, 1, 1, 1, dtype=torch.long), occupancy_mask=torch.ones(1, 1, 1, 1, dtype=torch.bool))
+    output = ModelOutput(torch.zeros(1, 1, 2, 1, 1, device="cuda"), torch.zeros(1, 1, 1, 2, 1, 1, device="cuda"), torch.zeros(1, 1, 2, device="cuda"))
+    assert compute_metrics(output, batch).metrics["occupancy_miou"].denominator > 0

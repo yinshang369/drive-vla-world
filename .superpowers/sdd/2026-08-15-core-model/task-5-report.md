@@ -44,3 +44,16 @@ extend the batch contract deliberately rather than silently dropping them.
   rejected by `ModelBatch`, avoiding an invented FDE.
 
 Verification: focused 19-test suite and full `pytest -v` (56 passed).
+
+## Fix round 2
+
+- Supervision tensors and masks may now remain on CPU while model inputs and
+  predictions are CUDA-resident; losses and metrics move each target/mask to
+  the prediction device before mask construction or advanced indexing.
+- Mapping-style empty waypoint horizons now return FDE `None` with zero
+  numerator/denominator instead of indexing an invalid final waypoint.
+- Per-horizon occupancy IoUs are emitted for `current` and every `future_N`
+  horizon.  Regression tests cover all keys and true CPU-supervision/CUDA-
+  prediction object paths.
+
+Verification: focused 11-test suite and full `pytest -v` (59 passed).

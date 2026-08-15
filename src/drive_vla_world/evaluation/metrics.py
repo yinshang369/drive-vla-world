@@ -56,8 +56,8 @@ def compute_metrics(output: Any, batch: Any) -> MetricReport:
                 class_values.append(metric.value)
             for horizon in range(logits.shape[1]):
                 horizon_valid = valid[:, horizon]
-            timing = "current" if horizon == 0 else f"future_{horizon}"
-            result[f"occupancy_iou/{timing}/class_{cls}"] = _ratio(
+                timing = "current" if horizon == 0 else f"future_{horizon}"
+                result[f"occupancy_iou/{timing}/class_{cls}"] = _ratio(
                     ((prediction[:, horizon] == cls) & (target[:, horizon] == cls) & horizon_valid).sum(),
                     (((prediction[:, horizon] == cls) | (target[:, horizon] == cls)) & horizon_valid).sum(),
                 )
@@ -78,8 +78,11 @@ def compute_metrics(output: Any, batch: Any) -> MetricReport:
             valid = valid & mask.to(device=waypoints.device, dtype=torch.bool)
         errors = torch.linalg.vector_norm(waypoints - waypoint_targets, dim=-1)
         result["ade"] = _ratio(errors[valid].sum(), valid.sum())
-        final_valid, final_errors = valid[:, -1], errors[:, -1]
-        result["fde"] = _ratio(final_errors[final_valid].sum(), final_valid.sum())
+        if waypoints.shape[1] == 0:
+            result["fde"] = MetricValue(None, 0.0, 0)
+        else:
+            final_valid, final_errors = valid[:, -1], errors[:, -1]
+            result["fde"] = _ratio(final_errors[final_valid].sum(), final_valid.sum())
     collisions = _get(batch, "collision_targets")
     collision_predictions = _get(output, "collision_predictions")
     if isinstance(collisions, Tensor) and isinstance(collision_predictions, Tensor):

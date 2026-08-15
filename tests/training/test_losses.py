@@ -46,6 +46,6 @@ def test_losses_support_cuda_object_style_when_available():
     if not torch.cuda.is_available():
         return
     cameras = CameraBatch(torch.zeros(1, 1, 6, 3, 2, 2, device="cuda"), torch.eye(3, device="cuda").expand(1, 1, 6, 3, 3), torch.eye(4, device="cuda").expand(1, 1, 6, 4, 4), torch.zeros(1, 1, device="cuda"))
-    batch = ModelBatch(cameras, "go straight", torch.eye(4, device="cuda").view(1, 1, 4, 4), occupancy_targets=torch.zeros(1, 1, 1, 1, dtype=torch.long, device="cuda"))
+    batch = ModelBatch(cameras, "go straight", torch.eye(4, device="cuda").view(1, 1, 4, 4), occupancy_targets=torch.zeros(1, 1, 1, 1, dtype=torch.long), occupancy_mask=torch.ones(1, 1, 1, 1, dtype=torch.bool))
     output = ModelOutput(torch.zeros(1, 1, 2, 1, 1, device="cuda"), torch.zeros(1, 1, 1, 2, 1, 1, device="cuda"), torch.zeros(1, 1, 2, device="cuda"))
     assert compute_losses(output, batch).valid_counts["occupancy"] == 1

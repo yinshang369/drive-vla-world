@@ -23,11 +23,12 @@ def derive_instruction(waypoints: Tensor, speeds: Tensor) -> Instruction:
     terminal = waypoints[-1]
     yaw = math.atan2(float(terminal[1]), float(terminal[0]))
     speed_drop = float(speeds[0] - speeds[-1])
-    threshold = 0.2 - 1e-6
-    if abs(yaw) < threshold and speed_drop >= 2.0:
+    threshold = 0.2
+    at_turn_threshold = math.isclose(abs(yaw), threshold, rel_tol=0.0, abs_tol=1e-12)
+    if abs(yaw) < threshold and not at_turn_threshold and speed_drop >= 2.0:
         return Instruction("slow down")
-    if yaw >= threshold:
+    if yaw >= threshold or (yaw > 0 and at_turn_threshold):
         return Instruction("turn left")
-    if yaw <= -threshold:
+    if yaw <= -threshold or (yaw < 0 and at_turn_threshold):
         return Instruction("turn right")
     return Instruction("go straight")

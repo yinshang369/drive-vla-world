@@ -81,7 +81,7 @@ def rasterize_map_and_boxes(
         raise ValueError("geometry must be a GeometryConfig")
     height, width = geometry.bev_shape
     classes = len(SemanticID)
-    labels = torch.zeros((4, classes, height, width), dtype=torch.long)
+    labels = torch.zeros((4, height, width), dtype=torch.long)
     static = torch.zeros((height, width), dtype=torch.long)
     entries = map_polygons
     if len(entries) == 1 and isinstance(entries[0], Sequence) and not isinstance(entries[0], (str, bytes)) and len(entries[0]) and isinstance(entries[0][0], tuple):
@@ -98,10 +98,19 @@ def rasterize_map_and_boxes(
                 semantic, polygon = _box_polygon(box)
                 if semantic in (int(SemanticID.VEHICLE), int(SemanticID.PEDESTRIAN)):
                     categorical[_polygon_mask(polygon, geometry)] = semantic
-        labels[horizon] = torch.nn.functional.one_hot(categorical, num_classes=classes).permute(2, 0, 1)
+        labels[horizon] = categorical
     return labels
 
 
 def rasterize_boxes(boxes: Sequence[Any], geometry: GeometryConfig = GeometryConfig()) -> Tensor:
     """Convenience raster for one dynamic horizon, retained for test callers."""
     return rasterize_map_and_boxes([], [boxes], geometry)[0]
+
+
+def semantic_one_hot(labels: Tensor, classes: int = len(SemanticID)) -> Tensor:
+    """Convert categorical ``[..., H, W]`` semantic IDs to channel labels."""
+    if not isinstance(labels, Tensor) or labels.ndim < 2 or labels.dtype != torch.long:
+        raise ValueError("labels must be a long tensor with shape [..., H, W]")
+    if not isinstance(classes, int) or classes <= 0 or torch.any(labels < 0) or torch.any(labels >= classes):
+        raise ValueError("labels must contain semantic IDs in range")
+    return torch.nn.functional.one_hot(labels, num_classes=classes).movedim(-1, -3)

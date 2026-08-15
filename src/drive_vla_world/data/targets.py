@@ -6,7 +6,7 @@ from typing import Any
 import torch
 from torch import Tensor
 
-from drive_vla_world.geometry.transforms import invert_se3
+from drive_vla_world.geometry.transforms import _validate_se3, invert_se3
 
 
 def _unpack_pose(pose: Any) -> tuple[Tensor, float]:
@@ -31,6 +31,12 @@ def future_waypoints(poses: Sequence[Any], current: int) -> Tensor:
     if len(unpacked) - current < 2:
         raise ValueError("insufficient future poses")
     transforms, timestamps = zip(*unpacked)
+    for transform in transforms:
+        _validate_se3(transform, "ego_to_world")
+    if any(transform.device != transforms[0].device for transform in transforms):
+        raise ValueError("ego_to_world poses must share a device")
+    if any(transform.dtype != transforms[0].dtype for transform in transforms):
+        raise ValueError("ego_to_world poses must share a dtype")
     if any(later <= earlier for earlier, later in zip(timestamps, timestamps[1:])):
         raise ValueError("pose timestamps must be strictly monotonic")
     reference = transforms[current]

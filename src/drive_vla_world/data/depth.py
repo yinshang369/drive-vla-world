@@ -65,11 +65,12 @@ def project_lidar_depth(
     columns, rows = torch.floor(uv[:, 0]).long(), torch.floor(uv[:, 1]).long()
     keep = in_front & (depths >= depth_range[0]) & (depths <= depth_range[1])
     keep &= (columns >= 0) & (columns < width) & (rows >= 0) & (rows < height)
-    for index in torch.nonzero(keep, as_tuple=False).flatten().tolist():
-        row, column, depth = int(rows[index]), int(columns[index]), depths[index]
-        if not valid_mask[row, column] or depth < metric[row, column]:
-            valid_mask[row, column] = True
-            metric[row, column] = depth
+    flat_pixels = rows[keep] * width + columns[keep]
+    selected_depths = depths[keep]
+    z_buffer = torch.full((height * width,), float("inf"), dtype=points.dtype, device=points.device)
+    z_buffer.scatter_reduce_(0, flat_pixels, selected_depths, reduce="amin", include_self=True)
+    valid_mask = torch.isfinite(z_buffer).reshape(height, width)
+    metric = torch.where(valid_mask, z_buffer.reshape(height, width), torch.zeros_like(metric))
     interval = (depth_range[1] - depth_range[0]) / depth_bins
     assigned = torch.floor((metric[valid_mask] - depth_range[0]) / interval).long().clamp_(0, depth_bins - 1)
     bins[valid_mask] = assigned

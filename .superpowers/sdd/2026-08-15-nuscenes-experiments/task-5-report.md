@@ -32,3 +32,11 @@ Full pytest collection is blocked before tests run because the explicit Python l
 - Re-ran the full suite with the required explicit interpreter. It remains blocked during collection: `torchvision` is absent from `C:\Users\Lenovo\AppData\Local\Programs\Python\Python39\python.exe`.
 - Direct interpreter inspection also confirms `typer` is absent, so `python -m drive_vla_world.cli ablate --source synthetic --max-steps 2 --output runtime/ablation-smoke` cannot import the CLI.
 - Attempted the declared dependency install into that exact interpreter. The configured package index cannot connect to its proxy and returned no install candidates. No source changes were made in this resume pass.
+
+## Corrected final verification (2026-08-16)
+
+- Confirmed `E:\miniconda3\envs\pytorch\python.exe` imports `torchvision 0.16.1` and `typer 0.23.2`.
+- Full suite: `130 passed, 2 skipped` (two non-failing warnings: Torch TypedStorage deprecation and pytest cache permissions).
+- Required CLI: `E:\miniconda3\envs\pytorch\Scripts\drive-vla-world.exe ablate --source synthetic --max-steps 2 --output runtime/ablation-smoke` exited `0` and wrote source-labelled `ablation_runs.json` and `ablation_report.md`.
+- The run artifact contains exactly four distinct records: `full`, `no_temporal`, `no_language`, and `no_world_loss`; `no_world_loss` preserves waypoint loss while setting occupancy/depth weights to zero. The implemented model controls bypass ConvGRU history and neutralize language conditioning for the other named ablations.
+- `NUSCENES_ROOT` remains absent, so nuScenes-mini acceptance is explicitly incomplete with no fabricated real metrics.

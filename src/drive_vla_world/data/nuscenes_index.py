@@ -42,9 +42,12 @@ class DatasetIndex:
 def _read_tables(root: Path, version: str) -> Dict[str, list]:
     if version != "v1.0-mini":
         raise UnsupportedVersionError(f"unsupported nuScenes version: {version}")
+    table_dir = _resolve_under_root(root, root / version, "version directory")
+    if not table_dir.is_dir():
+        raise MissingTableError(f"missing required version directory: {table_dir}")
     tables = {}
     for table in _TABLES:
-        path = root / version / f"{table}.json"
+        path = _resolve_under_root(root, table_dir / f"{table}.json", f"required table {table}")
         if not path.is_file():
             raise MissingTableError(f"missing required table: {table} ({path})")
         try:
@@ -57,10 +60,22 @@ def _read_tables(root: Path, version: str) -> Dict[str, list]:
     return tables
 
 
+def _resolve_under_root(root: Path, path: Path, label: str) -> Path:
+    """Resolve links/reparse points and reject any result outside the trusted root."""
+    resolved = path.resolve()
+    try:
+        resolved.relative_to(root)
+    except ValueError as exc:
+        raise DatasetFileError(f"{label} escapes configured root: {path}") from exc
+    return resolved
+
+
 def _by_token(rows: list, table: str) -> Dict[str, dict]:
     result = {}
     for row in rows:
-        token = row.get("token") if isinstance(row, dict) else None
+        if not isinstance(row, dict):
+            raise MissingTableError(f"invalid row in {table}: expected JSON object")
+        token = row.get("token")
         if not isinstance(token, str) or not token or token in result:
             raise MissingTableError(f"invalid or duplicate token in {table}")
         result[token] = row
@@ -98,11 +113,7 @@ def _validate_calibration(row: dict, token: str) -> Tuple[Tuple[float, ...], ...
 def _safe_file(root: Path, filename: object, channel: str, sample_token: str) -> Path:
     if not isinstance(filename, str) or not filename:
         raise DatasetFileError(f"{channel} for sample {sample_token} has no filename")
-    candidate = (root / filename).resolve()
-    try:
-        candidate.relative_to(root)
-    except ValueError as exc:
-        raise DatasetFileError(f"{channel} for sample {sample_token} escapes configured root: {filename}") from exc
+    candidate = _resolve_under_root(root, root / filename, f"{channel} for sample {sample_token}")
     if not candidate.is_file():
         raise DatasetFileError(f"missing {channel} file for sample {sample_token}: {filename}")
     return candidate
@@ -113,11 +124,12 @@ def build_index(root: Union[str, Path], version: str) -> DatasetIndex:
     resolved_root = Path(root).resolve()
     tables = _read_tables(resolved_root, version)
     scenes = _by_token(tables["scene"], "scene")
+    samples = _by_token(tables["sample"], "sample")
     sample_data = _by_token(tables["sample_data"], "sample_data")
     calibrations = _by_token(tables["calibrated_sensor"], "calibrated_sensor")
     poses = _by_token(tables["ego_pose"], "ego_pose")
     indexed = []
-    for sample in tables["sample"]:
+    for sample in samples.values():
         token, scene_token, data = sample.get("token"), sample.get("scene_token"), sample.get("data")
         if not isinstance(token, str) or scene_token not in scenes or not isinstance(data, dict):
             raise MissingTableError("sample references missing scene or camera data")
@@ -132,8 +144,9 @@ def build_index(root: Union[str, Path], version: str) -> DatasetIndex:
                 raise CalibrationError(f"{channel} for sample {token} references missing calibration or ego pose")
             intrinsic = _validate_calibration(calibrations[calibration_token], str(calibration_token))
             pose = poses[pose_token]
-            if not _finite(pose.get("translation")) or not _finite(pose.get("rotation")):
-                raise CalibrationError(f"ego pose {pose_token} has non-finite extrinsics")
+            pose_translation, pose_rotation = pose.get("translation"), pose.get("rotation")
+            if not (isinstance(pose_translation, list) and len(pose_translation) == 3 and isinstance(pose_rotation, list) and len(pose_rotation) == 4 and _finite(pose_translation) and _finite(pose_rotation) and sum(value * value for value in pose_rotation) >= 1e-12):
+                raise CalibrationError(f"ego pose {pose_token} has invalid or non-invertible extrinsics")
             timestamp = row.get("timestamp")
             if not isinstance(timestamp, int):
                 raise DatasetFileError(f"{channel} for sample {token} has invalid timestamp")

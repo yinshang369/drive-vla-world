@@ -120,3 +120,57 @@ def test_symlink_to_file_outside_root_is_rejected(tmp_path: Path) -> None:
         pytest.skip("symlink creation is unavailable on this Windows host")
     with pytest.raises(DatasetFileError, match="escapes"):
         build_index(tmp_path, "v1.0-mini")
+
+
+def test_table_directory_link_escape_is_rejected_before_table_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A linked version directory can redirect all required tables outside the configured root."""
+    write_fake_nuscenes(tmp_path)
+    original_resolve = Path.resolve
+
+    def resolve_with_escaped_table_dir(path: Path, *args, **kwargs) -> Path:
+        if path == tmp_path / "v1.0-mini":
+            return tmp_path.parent
+        return original_resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", resolve_with_escaped_table_dir)
+    with pytest.raises(DatasetFileError, match="version directory.*escapes"):
+        build_index(tmp_path, "v1.0-mini")
+
+
+def test_table_file_link_escape_is_rejected_before_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each table itself must be contained, even if the version directory is safe."""
+    write_fake_nuscenes(tmp_path)
+    table = tmp_path / "v1.0-mini" / "scene.json"
+    original_resolve = Path.resolve
+
+    def resolve_with_escaped_table(path: Path, *args, **kwargs) -> Path:
+        if path == table:
+            return tmp_path.parent / "outside-scene.json"
+        return original_resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", resolve_with_escaped_table)
+    with pytest.raises(DatasetFileError, match="required table scene.*escapes"):
+        build_index(tmp_path, "v1.0-mini")
+
+
+@pytest.mark.parametrize("pose", [{"translation": [0, 0], "rotation": [1, 0, 0, 0]}, {"translation": [0, 0, 0], "rotation": [0, 0, 0, 0]}])
+def test_malformed_or_zero_ego_pose_is_rejected(tmp_path: Path, pose: dict) -> None:
+    """A pose without an invertible rigid transform cannot define ego-frame labels."""
+    write_fake_nuscenes(tmp_path)
+    path = tmp_path / "v1.0-mini" / "ego_pose.json"
+    rows = json.loads(path.read_text())
+    rows[0].update(pose)
+    path.write_text(json.dumps(rows))
+    with pytest.raises(CalibrationError, match="ego pose pose-0-CAM_FRONT"):
+        build_index(tmp_path, "v1.0-mini")
+
+
+def test_non_mapping_table_row_is_a_typed_table_error(tmp_path: Path) -> None:
+    """Non-object JSON rows must not leak an AttributeError from internal lookups."""
+    write_fake_nuscenes(tmp_path)
+    path = tmp_path / "v1.0-mini" / "scene.json"
+    rows = json.loads(path.read_text())
+    rows[0] = []
+    path.write_text(json.dumps(rows))
+    with pytest.raises(MissingTableError, match="invalid row in scene"):
+        build_index(tmp_path, "v1.0-mini")

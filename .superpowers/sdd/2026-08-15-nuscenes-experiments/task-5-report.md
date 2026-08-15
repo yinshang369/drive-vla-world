@@ -40,3 +40,11 @@ Full pytest collection is blocked before tests run because the explicit Python l
 - Required CLI: `E:\miniconda3\envs\pytorch\Scripts\drive-vla-world.exe ablate --source synthetic --max-steps 2 --output runtime/ablation-smoke` exited `0` and wrote source-labelled `ablation_runs.json` and `ablation_report.md`.
 - The run artifact contains exactly four distinct records: `full`, `no_temporal`, `no_language`, and `no_world_loss`; `no_world_loss` preserves waypoint loss while setting occupancy/depth weights to zero. The implemented model controls bypass ConvGRU history and neutralize language conditioning for the other named ablations.
 - `NUSCENES_ROOT` remains absent, so nuScenes-mini acceptance is explicitly incomplete with no fabricated real metrics.
+
+## Fix round 1 verification
+
+- Replaced ablation config serialization with four real bounded synthetic runs. Each writes a separate checkpoint, training metrics, manifest, evaluated `evaluation.json`, and token-only failure records.
+- Checkpoints are validated with `load_checkpoint`; checkpoint and split-manifest SHA256 values are derived from the actual files. Evaluation runs `eval()` under `no_grad` and reports source-labelled evidence.
+- Failure ranking is now computed from each sample's output/target slice, rather than reusing a batch aggregate.
+- Focused evaluator/ablation tests passed (including RED/GREEN provenance, supplied-YAML root, and per-sample ranking tests). Full suite: `133 passed, 2 skipped`.
+- Exact CLI real-run evidence: `ablate --source synthetic --max-steps 2 --output runtime/ablation-smoke-round1` exited 0 and created four completed runs (`full`, `no_temporal`, `no_language`, `no_world_loss`) with individual checkpoints and evaluated metric artifacts.

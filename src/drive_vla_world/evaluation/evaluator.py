@@ -8,6 +8,7 @@ from typing import Any, Iterable, Mapping
 import torch
 
 from .metrics import compute_metrics
+from drive_vla_world.training.checkpoints import load_checkpoint
 
 
 def _get(value: Any, name: str, default: Any = None) -> Any:
@@ -20,11 +21,34 @@ def _move(value: Any, device: torch.device) -> Any:
     return value
 
 
+def _batch_size(batch: Any) -> int:
+    cameras = _get(batch, "cameras")
+    if cameras is not None and isinstance(_get(cameras, "images"), torch.Tensor): return int(_get(cameras, "images").shape[0])
+    for name in ("occupancy_targets", "waypoint_targets", "depth_targets"):
+        value = _get(batch, name)
+        if isinstance(value, torch.Tensor): return int(value.shape[0])
+    return 1
+
+
+def _sample(value: Any, index: int) -> Any:
+    if isinstance(value, torch.Tensor): return value[index:index + 1]
+    if isinstance(value, Mapping): return {name: _sample(item, index) for name, item in value.items()}
+    if isinstance(value, tuple): return value[index] if value and isinstance(value[0], str) else value
+    return value
+
+
 class Evaluator:
     def __init__(self, model: torch.nn.Module, *, source: str, split_manifest_hash: str, checkpoint_hash: str, device: str | None = None, warmup_steps: int = 1) -> None:
         if source not in {"synthetic", "nuscenes_mini"}: raise ValueError("source must be synthetic or nuscenes_mini")
         self.model, self.source, self.split_manifest_hash, self.checkpoint_hash = model, source, split_manifest_hash, checkpoint_hash
         self.device, self.warmup_steps = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu")), max(0, warmup_steps)
+
+    @classmethod
+    def from_checkpoint(cls, model: torch.nn.Module, checkpoint: str | Path, config: Mapping[str, Any], *, source: str, split_manifest: str | Path, device: str | None = None) -> "Evaluator":
+        """Validate weights before evaluation and derive provenance from bytes on disk."""
+        checkpoint_path, split_path = Path(checkpoint), Path(split_manifest)
+        load_checkpoint(checkpoint_path, model, config)
+        return cls(model, source=source, checkpoint_hash=hashlib.sha256(checkpoint_path.read_bytes()).hexdigest(), split_manifest_hash=hashlib.sha256(split_path.read_bytes()).hexdigest(), device=device)
 
     def evaluate(self, data: Iterable[Any], *, output_dir: str | Path | None = None) -> dict[str, Any]:
         self.model.to(self.device).eval(); totals: dict[str, list[float]] = {}; numerators: dict[str, float] = {}; denominators: dict[str, int] = {}; failures=[]; samples=0; latencies=[]
@@ -33,13 +57,15 @@ class Evaluator:
             for index, original in enumerate(data):
                 batch = _move(original, self.device); started=time.perf_counter(); output=self.model(batch)
                 if index >= self.warmup_steps: latencies.append(time.perf_counter()-started)
-                report=compute_metrics(output, batch).metrics; batch_size=int(_get(_get(batch, "cameras", {}), "images", torch.empty(1)).shape[0]) if not isinstance(batch, Mapping) else int(_get(_get(batch,"occupancy_targets"), "shape", [1])[0])
+                report=compute_metrics(output, batch).metrics; batch_size=_batch_size(batch)
                 samples += batch_size
                 for name, metric in report.items():
                     numerators[name]=numerators.get(name,0.0)+metric.numerator; denominators[name]=denominators.get(name,0)+metric.denominator
-                ade=report.get("ade"); collision=report.get("collision_proxy_rate"); dynamic=[v.value for k,v in report.items() if k.startswith("dynamic_iou/") and v.value is not None]
                 scenes=_get(original,"scene_tokens") or tuple(f"{self.source}-scene-{index}" for _ in range(batch_size)); tokens=_get(original,"sample_tokens") or tuple(f"{self.source}-sample-{index}-{i}" for i in range(batch_size))
-                for item in range(batch_size): failures.append({"scene_token": scenes[item], "sample_token": tokens[item], "ade": ade.value if ade else None, "collision_proxy": collision.value if collision else None, "dynamic_iou": min(dynamic) if dynamic else None})
+                for item in range(batch_size):
+                    single = compute_metrics(_sample(output, item), _sample(batch, item)).metrics
+                    ade=single.get("ade"); collision=single.get("collision_proxy_rate"); dynamic=[v.value for k,v in single.items() if k.startswith("dynamic_iou/") and v.value is not None]
+                    failures.append({"scene_token": scenes[item], "sample_token": tokens[item], "ade": ade.value if ade else None, "collision_proxy": collision.value if collision else None, "dynamic_iou": min(dynamic) if dynamic else None})
         metrics={}
         for name, numerator in numerators.items():
             denominator=denominators[name]; value=None if denominator == 0 else numerator/denominator

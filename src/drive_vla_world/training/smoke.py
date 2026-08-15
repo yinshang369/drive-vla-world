@@ -21,6 +21,8 @@ from drive_vla_world.domain import CameraBatch, ModelBatch
 from drive_vla_world.evaluation.metrics import compute_metrics
 from drive_vla_world.models.network import DriveVLAWorld
 from drive_vla_world.training.losses import compute_losses
+from drive_vla_world.training.checkpoints import canonical_config_hash
+from drive_vla_world.evaluation.ablations import apply_ablation, load_ablation_config
 
 SCHEMA_VERSION = 1
 
@@ -67,7 +69,7 @@ def _to_device(batch: ModelBatch, device: torch.device) -> ModelBatch:
     return replace(batch, cameras=moved_cameras, **values)
 
 
-def run_smoke(output_dir: str | Path, steps: int = 12, seed: int = 7) -> SmokeResult:
+def run_smoke(output_dir: str | Path, steps: int = 12, seed: int = 7, ablation: str = "full") -> SmokeResult:
     """Train the compact production world model and record replayable evidence."""
     if not 1 <= steps <= 12:
         raise ValueError("steps must be between 1 and 12")
@@ -86,11 +88,11 @@ def run_smoke(output_dir: str | Path, steps: int = 12, seed: int = 7) -> SmokeRe
     from drive_vla_world.data.synthetic import synthetic_model_config
     model_config = synthetic_model_config()
     optimizer_config = {"name": "Adam", "learning_rate": 1e-3}
-    loss_config = {"occupancy": 1.0, "depth": 1.0, "waypoints": 1.0, "future_decay": 1.0}
-    config = {"schema_version": SCHEMA_VERSION, "source": "synthetic", "steps": steps, "seed": seed, "device_profile": "gtx-1660-ti-6gb", "model": "DriveVLAWorld", "model_config": asdict(model_config), "feature_channels": 4, "optimizer": optimizer_config, "loss_config": loss_config}
-    config_hash = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
+    loss_config = dict(load_ablation_config(ablation)["loss_weights"]); loss_config["future_decay"] = 1.0
+    config = {"schema_version": SCHEMA_VERSION, "source": "synthetic", "ablation": ablation, "steps": steps, "seed": seed, "device_profile": "gtx-1660-ti-6gb", "model": "DriveVLAWorld", "model_config": asdict(model_config), "feature_channels": 4, "optimizer": optimizer_config, "loss_config": loss_config}
+    config_hash = canonical_config_hash(config)
     traces = ["dataset"]
-    model = DriveVLAWorld(model_config, pretrained_backbone=False, feature_channels=4).to(device)
+    model = apply_ablation(DriveVLAWorld(model_config, pretrained_backbone=False, feature_channels=4), ablation).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=optimizer_config["learning_rate"])
     first_parameter = next(model.parameters()).detach().clone()
     losses: list[float] = []
@@ -115,7 +117,7 @@ def run_smoke(output_dir: str | Path, steps: int = 12, seed: int = 7) -> SmokeRe
     checkpoint = root / "checkpoint.pt"
     traces.append("checkpoint")
     parameter_changed = not torch.equal(first_parameter, next(model.parameters()).detach())
-    torch.save({"schema_version": SCHEMA_VERSION, "config_hash": config_hash, "model": "DriveVLAWorld", "model_config": asdict(model_config), "feature_channels": 4, "model_state_dict": model.cpu().state_dict(), "optimizer_state_dict": optimizer.state_dict(), "loss_components": list(report.components), "parameter_changed": parameter_changed}, checkpoint)
+    torch.save({"schema_version": SCHEMA_VERSION, "config_hash": config_hash, "config": config, "model": "DriveVLAWorld", "model_config": asdict(model_config), "feature_channels": 4, "model_state_dict": model.cpu().state_dict(), "optimizer_state_dict": optimizer.state_dict(), "loss_components": list(report.components), "parameter_changed": parameter_changed}, checkpoint)
     metrics = {"schema_version": SCHEMA_VERSION, "source": "synthetic", "initial_loss": losses[0], "final_loss": losses[-1], "losses": losses, "evaluation": serialized_evaluation}
     _atomic_json(root / "metrics.json", metrics)
     traces.append("replay")

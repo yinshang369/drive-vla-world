@@ -21,3 +21,10 @@ def test_configs_share_base_settings_except_the_named_ablation():
         config = load_ablation_config(name)
         assert config["model"] == full["model"] and config["data"] == full["data"]
         assert config["ablation"] == name
+
+
+def test_config_loader_reads_the_supplied_yaml_root(tmp_path):
+    """Ignoring the supplied config file would silently run the wrong experiment."""
+    (tmp_path / "configs" / "ablations").mkdir(parents=True)
+    (tmp_path / "configs" / "ablations" / "no_world_loss.yaml").write_text("name: no_world_loss\nablation: no_world_loss\nmodel:\n  historical_frames: 9\ndata:\n  source: synthetic\nloss_weights:\n  occupancy: 0.0\n  depth: 0.0\n  waypoints: 1.0\n")
+    assert load_ablation_config("no_world_loss", tmp_path)["model"]["historical_frames"] == 9

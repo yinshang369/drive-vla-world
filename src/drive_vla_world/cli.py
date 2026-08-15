@@ -8,6 +8,11 @@ import typer
 from drive_vla_world.training.smoke import run_smoke
 from drive_vla_world.evaluation.ablations import load_ablation_config
 from drive_vla_world.evaluation.report import build_report
+from drive_vla_world.evaluation.evaluator import Evaluator
+from drive_vla_world.data.synthetic import SyntheticDataset, synthetic_model_config
+from drive_vla_world.models.network import DriveVLAWorld
+from drive_vla_world.evaluation.ablations import apply_ablation
+import torch
 
 app = typer.Typer()
 
@@ -26,15 +31,23 @@ def smoke(output: Path = typer.Option(..., "--output"), steps: int = typer.Optio
 
 @app.command()
 def ablate(source: str = typer.Option("synthetic", "--source"), max_steps: int = typer.Option(2, "--max-steps"), output: Path = typer.Option(Path("eval_results"), "--output")) -> None:
-    """Record the four controlled ablation run definitions without inventing real metrics."""
+    """Execute four bounded, behaviour-changing synthetic experiments."""
     if source not in {"synthetic", "nuscenes_mini"}: raise typer.BadParameter("source must be synthetic or nuscenes_mini")
-    output.mkdir(parents=True, exist_ok=True); records=[]
+    output.mkdir(parents=True, exist_ok=True); records=[]; evaluations={}
     real_available = bool(os.environ.get("NUSCENES_ROOT"))
     for name in ("full", "no_temporal", "no_language", "no_world_loss"):
-        record={"name":name,"source":source,"max_steps":max_steps,"config":load_ablation_config(name),"status":"pending_real_data" if source=="nuscenes_mini" and not real_available else "recorded"}
+        if source == "nuscenes_mini" and not real_available:
+            record={"name":name,"source":source,"max_steps":max_steps,"config":load_ablation_config(name),"status":"pending_real_data"}
+        else:
+            run_dir=output/name; run_smoke(run_dir, steps=max_steps, seed=7, ablation=name)
+            payload=torch.load(run_dir/"checkpoint.pt", map_location="cpu", weights_only=True)
+            model=apply_ablation(DriveVLAWorld(synthetic_model_config(), pretrained_backbone=False, feature_channels=4), name)
+            evaluation=Evaluator.from_checkpoint(model, run_dir/"checkpoint.pt", payload["config"], source="synthetic", split_manifest=run_dir/"manifest.json").evaluate([SyntheticDataset(7, 1)[0]], output_dir=run_dir)
+            evaluations[name]=evaluation
+            record={"name":name,"source":source,"max_steps":max_steps,"config":payload["config"],"checkpoint":str(run_dir/"checkpoint.pt"),"metrics":str(run_dir/"evaluation.json"),"status":"completed"}
         records.append(record)
     (output/"ablation_runs.json").write_text(json.dumps(records,indent=2),encoding="utf-8")
-    result={"synthetic":{"sample_count":0,"metrics":{}}} if source=="synthetic" else {"nuscenes_mini":None}
+    result={"synthetic": next(iter(evaluations.values()))} if source=="synthetic" else {"nuscenes_mini":None}
     (output/"ablation_report.md").write_text(build_report(result, environment={"NUSCENES_ROOT":real_available}),encoding="utf-8")
     typer.echo(f"recorded {len(records)} ablations for {source}")
 

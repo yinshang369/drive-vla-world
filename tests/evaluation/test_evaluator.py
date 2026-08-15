@@ -1,4 +1,5 @@
 import torch
+from drive_vla_world.training.checkpoints import save_checkpoint
 
 from drive_vla_world.evaluation.evaluator import Evaluator
 
@@ -28,3 +29,23 @@ def test_evaluator_ranks_failures_without_raw_batch_content(tmp_path):
     failure = report["failures"][0]
     assert failure["scene_token"] == "scene-token" and failure["sample_token"] == "sample-token"
     assert "cameras" not in failure and failure["ade"] == 2.0
+
+
+def test_evaluator_loads_validated_checkpoint_and_hashes_actual_files(tmp_path):
+    """Accepting an unvalidated checkpoint or caller supplied provenance is unsafe."""
+    model = torch.nn.Linear(1, 1)
+    config = {"model": "linear"}
+    checkpoint = save_checkpoint(tmp_path / "checkpoint.pt", model, config, epoch=1)
+    split = tmp_path / "split.json"; split.write_text('{"samples":["a"]}')
+    evaluator = Evaluator.from_checkpoint(torch.nn.Linear(1, 1), checkpoint, config, source="synthetic", split_manifest=split)
+    assert len(evaluator.checkpoint_hash) == 64 and len(evaluator.split_manifest_hash) == 64
+
+
+def test_failure_ranking_uses_each_sample_not_the_batch_average(tmp_path):
+    """Reusing aggregate ADE would erase the distinction between failing samples."""
+    class Model(torch.nn.Module):
+        def forward(self, batch): return {"waypoints": torch.tensor([[[1.0, 0.0]], [[4.0, 0.0]]])}
+    batch = {"waypoint_targets": torch.zeros(2, 1, 2), "scene_tokens": ("s1", "s2"), "sample_tokens": ("a", "b")}
+    report = Evaluator(Model(), source="synthetic", split_manifest_hash="s", checkpoint_hash="c").evaluate([batch], output_dir=tmp_path)
+    assert [item["sample_token"] for item in report["failures"]] == ["b", "a"]
+    assert [item["ade"] for item in report["failures"]] == [4.0, 1.0]

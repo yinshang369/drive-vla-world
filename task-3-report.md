@@ -9,8 +9,8 @@ interpreter.
 
 `fb8aed0 feat: implement lift-splat BEV geometry`
 
-Follow-up commits: `4177f9e fix: preserve exact identity BEV warp`; final
-gradient/bounds correction commit pending.
+Follow-up commits: `4177f9e fix: preserve exact identity BEV warp`; `2acc525
+fix: preserve warp gradients and geometry bounds`.
 
 ## Files
 

@@ -17,17 +17,18 @@ class FiLM(nn.Module):
 
 
 class OccupancyHead(nn.Module):
-    def __init__(self, channels: int, horizons: int, classes: int) -> None:
+    def __init__(self, channels: int, horizons: int, classes: int, spatial_shape: tuple[int, int] = (100, 100)) -> None:
         super().__init__()
         self.decoder = nn.Sequential(
             nn.Conv2d(channels, channels, 3, padding=1), nn.ReLU(inplace=True),
             nn.Conv2d(channels, horizons * classes, 1),
         )
-        self.horizons, self.classes = horizons, classes
+        self.horizons, self.classes, self.spatial_shape = horizons, classes, spatial_shape
 
     def forward(self, features: Tensor) -> Tensor:
-        logits = self.decoder(torch.nn.functional.interpolate(features, size=(100, 100), mode="bilinear", align_corners=False))
-        return logits.view(features.shape[0], self.horizons, self.classes, 100, 100)
+        height, width = self.spatial_shape
+        logits = self.decoder(torch.nn.functional.interpolate(features, size=self.spatial_shape, mode="bilinear", align_corners=False))
+        return logits.view(features.shape[0], self.horizons, self.classes, height, width)
 
 
 class WaypointHead(nn.Module):

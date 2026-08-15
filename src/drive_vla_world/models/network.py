@@ -48,7 +48,7 @@ class DriveVLAWorld(nn.Module):
         self.language = InstructionEncoder(feature_channels)
         self.ego_state = nn.Sequential(nn.Linear(1, feature_channels), nn.ReLU(inplace=True), nn.Linear(feature_channels, feature_channels))
         self.film = FiLM(feature_channels, 2 * feature_channels)
-        self.occupancy_head = OccupancyHead(feature_channels, config.occupancy_horizons, config.occupancy_classes)
+        self.occupancy_head = OccupancyHead(feature_channels, config.occupancy_horizons, config.occupancy_classes, config.geometry.bev_shape)
         self.waypoint_head = WaypointHead(feature_channels, config.waypoint_count)
 
     def forward(self, batch: ModelBatch) -> ModelOutput:

@@ -1,5 +1,9 @@
 import json
+import torch
 
+from drive_vla_world.data.synthetic import SyntheticDataset, synthetic_model_config
+from drive_vla_world.models.network import DriveVLAWorld
+from drive_vla_world.training.losses import compute_losses
 from drive_vla_world.training.smoke import run_smoke
 
 
@@ -17,3 +21,21 @@ def test_smoke_loss_decreases_and_writes_replayable_artifacts(tmp_path) -> None:
     assert manifest["final_loss"] == result.final_loss
     assert set(manifest["file_checksums"]) >= {"checkpoint.pt", "metrics.json", "result.json", "replay.json"}
     assert manifest["environment"]["python"]
+    assert manifest["model"] == "DriveVLAWorld"
+    checkpoint = torch.load(tmp_path / "checkpoint.pt", map_location="cpu")
+    assert checkpoint["model"] == "DriveVLAWorld"
+    assert {"occupancy", "depth", "waypoints"} <= set(checkpoint["loss_components"])
+    restored = DriveVLAWorld(synthetic_model_config(), pretrained_backbone=False, feature_channels=4)
+    restored.load_state_dict(checkpoint["model_state_dict"])
+    assert checkpoint["parameter_changed"]
+    assert "result" in json.loads((tmp_path / "replay.json").read_text())["stages"]
+
+
+def test_production_model_and_multitask_loss_backpropagate_on_synthetic_scene() -> None:
+    """Replacing the production forward/loss path with a scalar surrogate breaks this integration."""
+    torch.manual_seed(7)
+    model = DriveVLAWorld(synthetic_model_config(), pretrained_backbone=False, feature_channels=4)
+    report = compute_losses(model(SyntheticDataset(7, 1)[0]), SyntheticDataset(7, 1)[0])
+    report.total.backward()
+    assert report.valid_counts == {"occupancy": 528, "depth": 9, "waypoints": 6}
+    assert any(parameter.grad is not None for parameter in model.parameters())

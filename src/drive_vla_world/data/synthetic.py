@@ -3,11 +3,23 @@
 from __future__ import annotations
 
 import hashlib
-import json
-
 import torch
 
+from drive_vla_world.config import GeometryConfig, ModelConfig
 from drive_vla_world.domain import CameraBatch, ModelBatch
+
+
+def synthetic_model_config() -> ModelConfig:
+    """Return the explicit compact production configuration used by smoke tests."""
+    return ModelConfig(
+        historical_frames=3,
+        image_height=16,
+        image_width=16,
+        occupancy_horizons=4,
+        occupancy_classes=4,
+        waypoint_count=6,
+        geometry=GeometryConfig(x_bound=(-6.0, 6.0, 1.0), y_bound=(-6.0, 6.0, 1.0), depth_bins=2),
+    )
 
 
 class SyntheticDataset:
@@ -45,12 +57,10 @@ class SyntheticDataset:
             occupancy[0, horizon, 8 - horizon // 2, 7] = 2
         occupancy_mask = torch.ones_like(occupancy, dtype=torch.bool)
         occupancy_mask[..., 0, :] = False
-        depth = torch.full((1, 3, 6, 4, 4), 255, dtype=torch.long)
+        depth = torch.full((1, 3, 6, 1, 1), 255, dtype=torch.long)
         depth_mask = torch.zeros_like(depth, dtype=torch.bool)
-        depth[..., 1, 1] = 4
-        depth[..., 2, 2] = 8
-        depth_mask[..., 1, 1] = True
-        depth_mask[..., 2, 2] = True
+        depth[:, :, ::2, 0, 0] = 1
+        depth_mask[:, :, ::2, 0, 0] = True
         waypoints = torch.tensor([[[1.0, 0.0], [2.0, -0.1], [3.0, -0.3], [4.0, -0.6], [5.0, -1.0], [6.0, -1.5]]])
         digest = hashlib.sha256(images.numpy().tobytes() + occupancy.numpy().tobytes() + str(self.seed).encode()).hexdigest()
         return ModelBatch(CameraBatch(images, intrinsics, camera_to_ego, torch.tensor([[0.0, 0.5, 1.0]])), "turn left", ego_to_world,

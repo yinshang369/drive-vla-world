@@ -1,0 +1,26 @@
+import torch
+
+from drive_vla_world.evaluation.metrics import compute_metrics
+
+
+def test_perfect_occupancy_miou_is_exactly_one():
+    output = {"occupancy_logits": torch.tensor([[[[[9.0]], [[-9.0]]]]]), "waypoints": torch.zeros(1, 2, 2)}
+    batch = {"occupancy_targets": torch.zeros(1, 1, 1, 1, dtype=torch.long), "waypoint_targets": torch.zeros(1, 2, 2)}
+    report = compute_metrics(output, batch)
+    assert report.metrics["occupancy_miou"].value == 1.0
+
+
+def test_absent_class_has_none_value_and_zero_denominator():
+    output = {"occupancy_logits": torch.tensor([[[[[9.0]], [[-9.0]]]]])}
+    batch = {"occupancy_targets": torch.zeros(1, 1, 1, 1, dtype=torch.long)}
+    report = compute_metrics(output, batch)
+    absent = report.metrics["occupancy_iou/class_1"]
+    assert absent.value is None and absent.denominator == 0
+
+
+def test_exact_ade_and_fde_are_reported():
+    output = {"waypoints": torch.tensor([[[1.0, 0.0], [3.0, 0.0]]])}
+    batch = {"waypoint_targets": torch.zeros(1, 2, 2)}
+    report = compute_metrics(output, batch)
+    assert report.metrics["ade"].value == 2.0
+    assert report.metrics["fde"].value == 3.0

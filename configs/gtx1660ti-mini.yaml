@@ -1,0 +1,12 @@
+device_profile: gtx-1660-ti-6gb
+source: synthetic
+workers: 2
+image_size: [256, 448]
+bev_shape: [100, 100]
+depth_bins: 16
+amp: true
+batch_size: 1
+gradient_accumulation_steps: 4
+freeze_backbone_epochs: 1
+epochs: 2
+evaluation_interval: 1

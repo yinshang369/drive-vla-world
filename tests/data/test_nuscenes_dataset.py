@@ -42,7 +42,7 @@ def _raw_scene(root: Path, frames: int = 7) -> tuple[object, object]:
         for camera in cameras:
             filename = f"samples/{camera}/{token}.png"; path = root / filename; path.parent.mkdir(parents=True, exist_ok=True); Image.new("RGB", (16, 16), (index, 0, 0)).save(path)
             dtoken = f"{token}-{camera}"; data.append({"token": dtoken, "sample_token": token, "channel": camera, "filename": filename, "timestamp": index * 1_000_000, "calibrated_sensor_token": f"c-{camera}", "ego_pose_token": f"p{index}"}); record["data"][camera] = dtoken
-        lidar = root / f"lidar/{token}.bin"; lidar.parent.mkdir(parents=True, exist_ok=True); torch.tensor([[0., 0., 10., 1.]]).numpy().astype("float32").tofile(lidar)
+        lidar = root / f"lidar/{token}.bin"; lidar.parent.mkdir(parents=True, exist_ok=True); torch.tensor([[0., 0., 10., 1., 0.]]).numpy().astype("float32").tofile(lidar)
         data.append({"token": f"{token}-lidar", "sample_token": token, "channel": "LIDAR_TOP", "filename": f"lidar/{token}.bin", "timestamp": index * 1_000_000, "calibrated_sensor_token": "c-lidar", "ego_pose_token": f"p{index}"}); record["data"]["LIDAR_TOP"] = f"{token}-lidar"
         poses.append({"token": f"p{index}", "translation": [float(index), 0, 0], "rotation": [1,0,0,0]}); samples.append(record)
     for name, rows in {"scene": [{"token":"scene", "first_sample_token":"s0"}], "sample": samples, "sample_data": data, "calibrated_sensor": calibration, "ego_pose": poses}.items(): (version / f"{name}.json").write_text(json.dumps(rows))

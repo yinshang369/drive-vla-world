@@ -87,12 +87,15 @@ class NuScenesTemporalDataset:
             lidar_path=self._file(lidar_row.get("filename"),row['token'],"lidar")
             try:
                 lidar=np.fromfile(lidar_path,dtype=np.float32)
-                if lidar.size % 4: raise ValueError("bad lidar stride")
+                if lidar.size % 5: raise ValueError("bad canonical lidar stride")
             except (OSError, ValueError) as exc: raise DatasetFileError(f"{row['token']} lidar corrupt: {lidar_path}") from exc
             lidar_cal=self.t["calibrated_sensor"].get(lidar_row.get("calibrated_sensor_token"))
             if not lidar_cal: raise CalibrationError(f"{row['token']} lidar missing calibration")
             lidar_to_ego=_pose(lidar_cal,str(lidar_row.get("calibrated_sensor_token")))
-            points=torch.from_numpy(lidar.reshape(-1,4)[:,:3].copy())
+            points=torch.from_numpy(lidar.reshape(-1,5)[:,:3].copy())
+            lidar_pose_row=self.t["ego_pose"].get(lidar_row.get("ego_pose_token"))
+            if not lidar_pose_row: raise CalibrationError(f"{row['token']} lidar missing ego pose")
+            lidar_ego_to_world=_pose(lidar_pose_row,str(lidar_row.get("ego_pose_token")))
             pose=None; frame_images=[]; frame_k=[]; frame_e=[]; frame_d=[]; frame_m=[]
             for channel in CAMERAS:
                 sd=self.t["sample_data"].get(row["data"].get(channel))
@@ -108,7 +111,8 @@ class NuScenesTemporalDataset:
                 camera_to_ego=_pose(cal,str(sd.get("calibrated_sensor_token"))); pose=_pose(pr,str(sd.get("ego_pose_token")))
                 h,w=max(1,self.config.image_height//16),max(1,self.config.image_width//16)
                 feature_k=update_intrinsics(K,(w/self.config.image_width,h/self.config.image_height),(0.,0.),False)
-                target=project_lidar_depth(points,feature_k,invert_se3(camera_to_ego) @ lidar_to_ego,(h,w),self.config.geometry.depth_bins)
+                lidar_to_camera=invert_se3(camera_to_ego) @ invert_se3(pose) @ lidar_ego_to_world @ lidar_to_ego
+                target=project_lidar_depth(points,feature_k,lidar_to_camera,(h,w),self.config.geometry.depth_bins)
                 frame_k.append(K); frame_e.append(camera_to_ego); frame_d.append(target.bins); frame_m.append(target.valid)
             images.append(torch.stack(frame_images));ks.append(torch.stack(frame_k));es.append(torch.stack(frame_e));ts.append(float(row["timestamp"])/1e6);poses.append(pose);depth.append(torch.stack(frame_d));dmask.append(torch.stack(frame_m))
         future=[]; cur=anchor

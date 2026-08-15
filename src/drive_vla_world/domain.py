@@ -79,7 +79,7 @@ class CameraBatch:
             raise ValueError("camera_to_ego must have shape [B,T,6,4,4] matching images")
         if not torch.isfinite(self.camera_to_ego).all():
             raise ValueError("camera_to_ego transforms must be finite")
-        determinants = torch.linalg.det(self.camera_to_ego[..., :3, :3])
+        determinants = torch.linalg.det(self.camera_to_ego)
         if not torch.isfinite(determinants).all() or torch.any(determinants.abs() < 1e-8):
             raise ValueError("camera_to_ego transforms must be invertible")
 

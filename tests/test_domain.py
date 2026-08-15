@@ -4,6 +4,19 @@ import torch
 from drive_vla_world.domain import CameraBatch
 
 
+def valid_camera_inputs() -> dict[str, torch.Tensor]:
+    images = torch.zeros(1, 3, 6, 3, 8, 8)
+    intrinsics = torch.eye(3).expand(1, 3, 6, 3, 3).clone()
+    extrinsics = torch.eye(4).expand(1, 3, 6, 4, 4).clone()
+    timestamps = torch.tensor([[0.0, 1.0, 2.0]])
+    return {
+        "images": images,
+        "intrinsics": intrinsics,
+        "extrinsics": extrinsics,
+        "timestamps": timestamps,
+    }
+
+
 def test_camera_batch_rejects_wrong_camera_count() -> None:
     with pytest.raises(ValueError, match="six cameras"):
         CameraBatch(
@@ -12,3 +25,44 @@ def test_camera_batch_rejects_wrong_camera_count() -> None:
             camera_to_ego=None,
             timestamps=None,
         )
+
+
+def test_camera_batch_rejects_singular_full_camera_to_ego_transform() -> None:
+    inputs = valid_camera_inputs()
+    inputs["extrinsics"][..., 3, :] = 0.0
+
+    with pytest.raises(ValueError, match="invertible"):
+        CameraBatch(**inputs)
+
+
+def test_camera_batch_rejects_nonfinite_intrinsics() -> None:
+    inputs = valid_camera_inputs()
+    inputs["intrinsics"][..., 0, 0] = torch.nan
+
+    with pytest.raises(ValueError, match="intrinsics must be finite"):
+        CameraBatch(**inputs)
+
+
+def test_camera_batch_rejects_nonfinite_extrinsics() -> None:
+    inputs = valid_camera_inputs()
+    inputs["extrinsics"][..., 0, 0] = torch.inf
+
+    with pytest.raises(ValueError, match="camera_to_ego transforms must be finite"):
+        CameraBatch(**inputs)
+
+
+def test_camera_batch_rejects_nonmonotonic_timestamps() -> None:
+    inputs = valid_camera_inputs()
+    inputs["timestamps"] = torch.tensor([[0.0, 2.0, 1.0]])
+
+    with pytest.raises(ValueError, match="timestamps must be monotonic"):
+        CameraBatch(**inputs)
+
+
+@pytest.mark.parametrize("field", ["intrinsics", "extrinsics", "timestamps"])
+def test_camera_batch_rejects_mismatched_batch_or_time_axis(field: str) -> None:
+    inputs = valid_camera_inputs()
+    inputs[field] = inputs[field][:, :2]
+
+    with pytest.raises(ValueError, match="matching images"):
+        CameraBatch(**inputs)

@@ -36,15 +36,17 @@ def ablate(source: str = typer.Option("synthetic", "--source"), max_steps: int =
     output.mkdir(parents=True, exist_ok=True); records=[]; evaluations={}
     real_available = bool(os.environ.get("NUSCENES_ROOT"))
     for name in ("full", "no_temporal", "no_language", "no_world_loss"):
-        if source == "nuscenes_mini" and not real_available:
-            record={"name":name,"source":source,"max_steps":max_steps,"config":load_ablation_config(name),"status":"pending_real_data"}
+        requested_config=load_ablation_config(name)
+        requested_config["data"] = dict(requested_config["data"], source=source)
+        if source == "nuscenes_mini":
+            record={"name":name,"source":source,"max_steps":max_steps,"config":requested_config,"status":"pending_real_data" if not real_available else "real_dataset_runner_unwired"}
         else:
             run_dir=output/name; run_smoke(run_dir, steps=max_steps, seed=7, ablation=name)
-            payload=torch.load(run_dir/"checkpoint.pt", map_location="cpu", weights_only=True)
+            manifest=json.loads((run_dir/"manifest.json").read_text(encoding="utf-8"))
             model=apply_ablation(DriveVLAWorld(synthetic_model_config(), pretrained_backbone=False, feature_channels=4), name)
-            evaluation=Evaluator.from_checkpoint(model, run_dir/"checkpoint.pt", payload["config"], source="synthetic", split_manifest=run_dir/"manifest.json").evaluate([SyntheticDataset(7, 1)[0]], output_dir=run_dir)
+            evaluation=Evaluator.from_checkpoint(model, run_dir/"checkpoint.pt", manifest["config"], source="synthetic", split_manifest=run_dir/"manifest.json").evaluate([SyntheticDataset(7, 1)[0]], output_dir=run_dir)
             evaluations[name]=evaluation
-            record={"name":name,"source":source,"max_steps":max_steps,"config":payload["config"],"checkpoint":str(run_dir/"checkpoint.pt"),"metrics":str(run_dir/"evaluation.json"),"status":"completed"}
+            record={"name":name,"source":source,"max_steps":max_steps,"config":manifest["config"],"checkpoint":str(run_dir/"checkpoint.pt"),"metrics":str(run_dir/"evaluation.json"),"status":"completed"}
         records.append(record)
     (output/"ablation_runs.json").write_text(json.dumps(records,indent=2),encoding="utf-8")
     result={"synthetic": next(iter(evaluations.values()))} if source=="synthetic" else {"nuscenes_mini":None}

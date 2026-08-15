@@ -8,6 +8,8 @@ def build_report(results: Mapping[str, Any], *, environment: Mapping[str, Any], 
         value=results.get(key); lines.extend([f"## {label}", ""])
         if not value: lines.extend(["Real-data acceptance incomplete; no metrics are reported.", ""]); continue
         lines.append(f"Samples: {value.get('sample_count','unavailable')}")
+        lines.append(f"Checkpoint hash: `{value.get('checkpoint_hash', 'unavailable')}`")
+        lines.append(f"Split hash: `{value.get('split_manifest_hash', 'unavailable')}`")
         for name, metric in value.get("metrics",{}).items(): lines.append(f"- {name}: {metric.get('value')} (source: {metric.get('source',key)}, denominator: {metric.get('validity_denominator','unavailable')})")
         lines.append("")
     lines.extend(["## Caveats", "", "Synthetic and nuScenes mini metrics are source-labelled and intentionally never combined."])

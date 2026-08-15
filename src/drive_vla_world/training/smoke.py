@@ -130,7 +130,7 @@ def run_smoke(output_dir: str | Path, steps: int = 12, seed: int = 7, ablation: 
         "initial_loss": result.initial_loss, "final_loss": result.final_loss,
         "model": "DriveVLAWorld", "loss_components": list(report.components),
         "git_commit": _git_commit(), "optimizer": optimizer_config, "loss_config": loss_config,
-        "fixture_identity": {"sample_content_hash": sample.content_hash},
+        "fixture_identity": {"sample_content_hash": sample.content_hash}, "config": config,
         "package_versions": _package_versions(),
         "deterministic_settings": {"seed": seed, "deterministic_algorithms": torch.are_deterministic_algorithms_enabled(), "cublas_workspace_config": os.environ["CUBLAS_WORKSPACE_CONFIG"], "cudnn_deterministic": torch.backends.cudnn.deterministic, "cudnn_benchmark": torch.backends.cudnn.benchmark},
         "file_checksums": {name: _checksum(root / name) for name in files},

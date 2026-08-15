@@ -17,6 +17,9 @@ def _get(value: Any, name: str, default: Any = None) -> Any:
 
 def _move(value: Any, device: torch.device) -> Any:
     if isinstance(value, torch.Tensor): return value.to(device)
+    if isinstance(value, Mapping): return {key: _move(item, device) for key, item in value.items()}
+    if isinstance(value, list): return [_move(item, device) for item in value]
+    if isinstance(value, tuple): return tuple(_move(item, device) for item in value)
     if is_dataclass(value): return type(value)(**{key: _move(getattr(value, key), device) for key in value.__dataclass_fields__})
     return value
 
@@ -33,7 +36,9 @@ def _batch_size(batch: Any) -> int:
 def _sample(value: Any, index: int) -> Any:
     if isinstance(value, torch.Tensor): return value[index:index + 1]
     if isinstance(value, Mapping): return {name: _sample(item, index) for name, item in value.items()}
-    if isinstance(value, tuple): return value[index] if value and isinstance(value[0], str) else value
+    if isinstance(value, list): return [_sample(item, index) for item in value]
+    if isinstance(value, tuple): return (value[index],) if value and isinstance(value[0], str) else tuple(_sample(item, index) for item in value)
+    if is_dataclass(value): return type(value)(**{key: _sample(getattr(value, key), index) for key in value.__dataclass_fields__})
     return value
 
 

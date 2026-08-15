@@ -48,3 +48,10 @@ Full pytest collection is blocked before tests run because the explicit Python l
 - Failure ranking is now computed from each sample's output/target slice, rather than reusing a batch aggregate.
 - Focused evaluator/ablation tests passed (including RED/GREEN provenance, supplied-YAML root, and per-sample ranking tests). Full suite: `133 passed, 2 skipped`.
 - Exact CLI real-run evidence: `ablate --source synthetic --max-steps 2 --output runtime/ablation-smoke-round1` exited 0 and created four completed runs (`full`, `no_temporal`, `no_language`, `no_world_loss`) with individual checkpoints and evaluated metric artifacts.
+
+## Fix round 2 verification
+
+- The nuScenes-mini CLI path never falls back to synthetic: all four records are source-labelled `nuscenes_mini` and report `pending_real_data` without checkpoints or metrics when `NUSCENES_ROOT` is absent.
+- Recursive evaluator device movement/slicing now covers mappings, sequences, and dataclasses including nested camera/model batches; failure ranking consumes individual sample metrics.
+- Checkpoint verification uses the independently written immutable run manifest config rather than checkpoint-embedded config. Markdown evidence now displays checkpoint and split hashes.
+- Focused tests: `18 passed`; real-source incomplete CLI executed successfully and emitted four pending records.

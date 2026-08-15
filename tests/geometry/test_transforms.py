@@ -46,6 +46,21 @@ def test_inverse_rejects_nonhomogeneous_bottom_row() -> None:
         invert_se3(transform)
 
 
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        torch.diag(torch.tensor([2.0, 1.0, 1.0, 1.0])),
+        torch.tensor([[1.0, 0.25, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]),
+        torch.diag(torch.tensor([-1.0, 1.0, 1.0, 1.0])),
+    ],
+)
+def test_inverse_rejects_scale_and_reflection_that_are_not_proper_rotations(
+    invalid: torch.Tensor,
+) -> None:
+    with pytest.raises(ValueError, match="proper rotation"):
+        invert_se3(invalid)
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable")
 def test_inverse_cuda_matches_cpu() -> None:
     transform = make_test_transform()

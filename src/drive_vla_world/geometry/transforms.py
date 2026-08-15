@@ -13,9 +13,15 @@ def _validate_se3(transform: Tensor, name: str) -> None:
     expected_bottom[..., 3] = 1
     if not torch.allclose(transform[..., 3, :], expected_bottom, atol=1e-6, rtol=0):
         raise ValueError(f"{name} bottom row must be [0, 0, 0, 1]")
-    determinant = torch.linalg.det(transform[..., :3, :3])
-    if not torch.isfinite(determinant).all() or torch.any(determinant.abs() < 1e-8):
-        raise ValueError(f"{name} rotation must be nonsingular")
+    rotation = transform[..., :3, :3]
+    identity = torch.eye(3, dtype=rotation.dtype, device=rotation.device)
+    if not torch.allclose(rotation.transpose(-1, -2) @ rotation, identity, atol=1e-5, rtol=1e-5):
+        raise ValueError(f"{name} rotation must be a proper rotation")
+    determinant = torch.linalg.det(rotation)
+    if not torch.isfinite(determinant).all() or not torch.allclose(
+        determinant, torch.ones_like(determinant), atol=1e-5, rtol=1e-5
+    ):
+        raise ValueError(f"{name} rotation must be a proper rotation")
 
 
 def invert_se3(transform: Tensor) -> Tensor:
@@ -23,7 +29,7 @@ def invert_se3(transform: Tensor) -> Tensor:
     _validate_se3(transform, "transform")
     rotation = transform[..., :3, :3]
     translation = transform[..., :3, 3:4]
-    inverse_rotation = torch.linalg.inv(rotation)
+    inverse_rotation = rotation.transpose(-1, -2)
     inverse_translation = -inverse_rotation @ translation
     upper = torch.cat((inverse_rotation, inverse_translation), dim=-1)
     bottom = torch.zeros_like(transform[..., 3:4, :])

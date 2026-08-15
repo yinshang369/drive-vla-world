@@ -47,5 +47,5 @@ def update_intrinsics(
     result[..., 0, 2] = K[..., 0, 2] * scale_x - crop_x
     result[..., 1, 2] = K[..., 1, 2] * scale_y - crop_y
     if flip_width is not None:
-        result[..., 0, 2] = (flip_width - 1) - result[..., 0, 2]
+        result[..., 0, :] = -result[..., 0, :] + (flip_width - 1) * result[..., 2, :]
     return result

@@ -103,7 +103,13 @@ class ModelBatch:
     ego_to_world: Tensor
     ego_speed: Optional[Tensor] = None
     occupancy_targets: Optional[Tensor] = None
+    occupancy_mask: Optional[Tensor] = None
+    depth_targets: Optional[Tensor] = None
+    depth_mask: Optional[Tensor] = None
     waypoint_targets: Optional[Tensor] = None
+    waypoint_mask: Optional[Tensor] = None
+    collision_targets: Optional[Tensor] = None
+    instruction_adherence_targets: Optional[Tensor] = None
 
     def __post_init__(self) -> None:
         batch, steps = self.cameras.images.shape[:2]
@@ -123,6 +129,29 @@ class ModelBatch:
         expected_bottom[..., 3] = 1
         if not torch.allclose(self.ego_to_world[..., 3, :], expected_bottom, atol=1e-6, rtol=0):
             raise ValueError("ego_to_world bottom row must be [0, 0, 0, 1]")
+        self._validate_supervision(batch, steps)
+
+    def _validate_supervision(self, batch: int, steps: int) -> None:
+        device = self.cameras.images.device
+        for name in ("occupancy_targets", "depth_targets", "waypoint_targets", "collision_targets", "instruction_adherence_targets"):
+            value = getattr(self, name)
+            if value is not None and (not isinstance(value, Tensor) or value.device != device):
+                raise ValueError(f"{name} must be a tensor on the camera device")
+        if self.occupancy_targets is not None and (self.occupancy_targets.ndim != 4 or self.occupancy_targets.shape[0] != batch):
+            raise ValueError("occupancy_targets must have shape [B,Horizon,Height,Width]")
+        if self.depth_targets is not None and (self.depth_targets.ndim != 5 or self.depth_targets.shape[:3] != (batch, steps, 6)):
+            raise ValueError("depth_targets must have shape [B,T,6,Height,Width]")
+        if self.waypoint_targets is not None and (self.waypoint_targets.ndim != 3 or self.waypoint_targets.shape[0] != batch or self.waypoint_targets.shape[-1] != 2 or self.waypoint_targets.shape[1] == 0):
+            raise ValueError("waypoint_targets must have non-empty shape [B,Waypoint,2]")
+        for target_name, mask_name in (("occupancy_targets", "occupancy_mask"), ("depth_targets", "depth_mask"), ("waypoint_targets", "waypoint_mask")):
+            target, mask = getattr(self, target_name), getattr(self, mask_name)
+            expected_shape = target.shape[:-1] if target_name == "waypoint_targets" and target is not None else (target.shape if target is not None else None)
+            if mask is not None and (target is None or not isinstance(mask, Tensor) or mask.device != device or mask.dtype != torch.bool or mask.shape != expected_shape):
+                raise ValueError(f"{mask_name} must be a boolean mask matching {target_name}")
+        for name in ("collision_targets", "instruction_adherence_targets"):
+            value = getattr(self, name)
+            if value is not None and value.shape != (batch,):
+                raise ValueError(f"{name} must have shape [B]")
 
     def with_instruction(self, instruction: str) -> "ModelBatch":
         if not instruction:
@@ -137,3 +166,20 @@ class ModelOutput:
     occupancy_logits: Tensor
     depth_logits: Tensor
     waypoints: Tensor
+    collision_predictions: Optional[Tensor] = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.occupancy_logits, Tensor) or self.occupancy_logits.ndim != 5:
+            raise ValueError("occupancy_logits must have shape [B,Horizon,Class,Height,Width]")
+        if not isinstance(self.depth_logits, Tensor) or self.depth_logits.ndim != 6:
+            raise ValueError("depth_logits must have shape [B,T,Camera,Depth,Height,Width]")
+        if not isinstance(self.waypoints, Tensor) or self.waypoints.ndim != 3 or self.waypoints.shape[-1] != 2:
+            raise ValueError("waypoints must have shape [B,Waypoint,2]")
+        batch = self.occupancy_logits.shape[0]
+        if self.depth_logits.shape[0] != batch or self.waypoints.shape[0] != batch:
+            raise ValueError("all model outputs must share a batch axis")
+        tensors = (self.occupancy_logits, self.depth_logits, self.waypoints)
+        if any(tensor.device != self.occupancy_logits.device for tensor in tensors) or not all(torch.isfinite(tensor).all() for tensor in tensors):
+            raise ValueError("model output tensors must be finite and share a device")
+        if self.collision_predictions is not None and (not isinstance(self.collision_predictions, Tensor) or self.collision_predictions.shape != (batch,) or self.collision_predictions.device != self.occupancy_logits.device):
+            raise ValueError("collision_predictions must have shape [B] on the output device")

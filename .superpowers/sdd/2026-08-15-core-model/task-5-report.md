@@ -28,3 +28,19 @@ visualization-only pure-pursuit adapter.
 objects.  The existing `ModelBatch` does not yet contain depth or metric-only
 targets, so the future nuScenes adapter should pass those labels in a mapping or
 extend the batch contract deliberately rather than silently dropping them.
+
+## Fix round 1
+
+- `ModelBatch` now carries depth, occupancy, and waypoint targets with boolean
+  masks, plus explicit collision and instruction-adherence targets.  Their
+  batch/time/camera shapes and devices are validated at construction.
+- `ModelOutput` validates the multi-head prediction contract and exposes an
+  optional per-sample collision prediction.  Object-style loss/metric calls
+  are covered by tests, including a CUDA-conditional object path.
+- Targets and masks are transferred before any tensor indexing.  Occupancy
+  labels are bounded before `one_hot`; label `255` is ignored safely.
+- Occupancy metric keys make timing explicit: `current` denotes horizon zero;
+  `future_N` denotes each subsequent horizon.  Empty waypoint supervision is
+  rejected by `ModelBatch`, avoiding an invented FDE.
+
+Verification: focused 19-test suite and full `pytest -v` (56 passed).

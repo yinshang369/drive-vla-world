@@ -1,5 +1,6 @@
 import torch
 
+from drive_vla_world.domain import CameraBatch, ModelBatch, ModelOutput
 from drive_vla_world.evaluation.metrics import compute_metrics
 
 
@@ -24,3 +25,13 @@ def test_exact_ade_and_fde_are_reported():
     report = compute_metrics(output, batch)
     assert report.metrics["ade"].value == 2.0
     assert report.metrics["fde"].value == 3.0
+
+
+def test_object_style_metrics_use_explicit_batch_targets():
+    cameras = CameraBatch(torch.zeros(1, 1, 6, 3, 2, 2), torch.eye(3).expand(1, 1, 6, 3, 3), torch.eye(4).expand(1, 1, 6, 4, 4), torch.zeros(1, 1))
+    batch = ModelBatch(cameras, "go straight", torch.eye(4).view(1, 1, 4, 4), occupancy_targets=torch.zeros(1, 1, 1, 1, dtype=torch.long), waypoint_targets=torch.zeros(1, 1, 2), collision_targets=torch.zeros(1), instruction_adherence_targets=torch.ones(1))
+    output = ModelOutput(torch.tensor([[[[[9.]], [[-9.]]]]]), torch.zeros(1, 1, 1, 2, 1, 1), torch.zeros(1, 1, 2), collision_predictions=torch.zeros(1))
+    report = compute_metrics(output, batch)
+    assert report.metrics["occupancy_miou"].value == 1.0
+    assert report.metrics["collision_proxy_rate"].denominator == 1
+    assert report.metrics["instruction_adherence_rate"].value == 1.0

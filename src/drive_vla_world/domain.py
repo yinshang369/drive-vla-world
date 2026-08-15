@@ -1,7 +1,7 @@
 """Validated tensor contracts shared by data loading and model code."""
 
 from dataclasses import dataclass, replace
-from typing import Optional
+from typing import Optional, Tuple
 
 import torch
 from torch import Tensor
@@ -111,6 +111,9 @@ class ModelBatch:
     collision_targets: Optional[Tensor] = None
     instruction_adherence_targets: Optional[Tensor] = None
     content_hash: Optional[str] = None
+    scene_tokens: Optional[Tuple[str, ...]] = None
+    sample_tokens: Optional[Tuple[str, ...]] = None
+    content_hashes: Optional[Tuple[str, ...]] = None
 
     def __post_init__(self) -> None:
         batch, steps = self.cameras.images.shape[:2]
@@ -133,6 +136,10 @@ class ModelBatch:
         self._validate_supervision(batch, steps)
         if self.content_hash is not None and (not isinstance(self.content_hash, str) or not self.content_hash):
             raise ValueError("content_hash must be a non-empty string when provided")
+        for name in ("scene_tokens", "sample_tokens", "content_hashes"):
+            value = getattr(self, name)
+            if value is not None and (not isinstance(value, tuple) or len(value) != batch or any(not isinstance(token, str) or not token for token in value)):
+                raise ValueError(f"{name} must be non-empty strings with one value per batch item")
 
     def _validate_supervision(self, batch: int, steps: int) -> None:
         for name in ("occupancy_targets", "depth_targets", "waypoint_targets", "collision_targets", "instruction_adherence_targets"):

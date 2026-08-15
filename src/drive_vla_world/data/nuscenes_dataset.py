@@ -1,10 +1,11 @@
 """Read-only temporal nuScenes table adapter."""
 from __future__ import annotations
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+import hashlib
 import json
-import os
+import math
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Sequence
 import numpy as np
 from PIL import Image
 import torch
@@ -27,7 +28,7 @@ class TemporalSample:
 
 def _tables(root: Path, version: str) -> dict:
     out={}
-    for name in ("sample","sample_data","calibrated_sensor","ego_pose"):
+    for name in ("sample","sample_data","calibrated_sensor","ego_pose","sample_annotation","instance","category","scene","log"):
         path=root/version/f"{name}.json"
         try: out[name]={row["token"]:row for row in json.loads(path.read_text())}
         except (OSError, ValueError, KeyError) as exc: raise MissingTableError(f"invalid required table {name}: {path}") from exc
@@ -42,10 +43,84 @@ def _pose(row: dict, token: str) -> torch.Tensor:
         result=torch.eye(4); result[:3,:3]=R; result[:3,3]=torch.tensor(t,dtype=torch.float32); return result
     except (KeyError, ValueError, TypeError) as exc: raise CalibrationError(f"invalid pose/calibration {token}") from exc
 
+def _map_tables(root: Path, location: str) -> dict[str, dict]:
+    path = root / "maps" / "expansion" / f"{location}.json"
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        return {name: {row["token"]: row for row in payload[name]} for name in ("node", "polygon", "drivable_area")}
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise DatasetFileError(f"map {location} missing or corrupt: {path}") from exc
+
+def _world_xy_to_ego(vertices: Sequence[Sequence[float]], current_ego_to_world: torch.Tensor) -> list[tuple[float, float]]:
+    points = torch.tensor(vertices, dtype=torch.float32)
+    if points.ndim != 2 or points.shape[1] != 2 or not torch.isfinite(points).all():
+        raise ValueError("map polygon nodes must be finite world [x,y] coordinates")
+    homogeneous = torch.cat((points, torch.zeros((len(points), 1)), torch.ones((len(points), 1))), dim=1)
+    ego = (invert_se3(current_ego_to_world) @ homogeneous.T).T
+    return [(float(point[0]), float(point[1])) for point in ego]
+
+def _drivable_polygons(map_tables: dict[str, dict], current_ego_to_world: torch.Tensor) -> list[tuple[str, list[tuple[float, float]]]]:
+    result = []
+    try:
+        for area in map_tables["drivable_area"].values():
+            for polygon_token in area["polygon_tokens"]:
+                polygon = map_tables["polygon"][polygon_token]
+                nodes = [map_tables["node"][token] for token in polygon["exterior_node_tokens"]]
+                result.append(("drivable", _world_xy_to_ego([(node["x"], node["y"]) for node in nodes], current_ego_to_world)))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise DatasetFileError("map node/polygon/drivable_area graph is invalid") from exc
+    return result
+
+def _category_semantic(name: object) -> str | None:
+    if isinstance(name, str) and name.startswith("vehicle"):
+        return "vehicle"
+    if isinstance(name, str) and name.startswith("human.pedestrian"):
+        return "pedestrian"
+    return None
+
+def _boxes_in_current_ego(tables: dict, sample: dict, current_ego_to_world: torch.Tensor) -> list[tuple[str, tuple[float, float, float, float, float]]]:
+    world_to_ego = invert_se3(current_ego_to_world)
+    boxes = []
+    try:
+        for annotation_token in sample["anns"]:
+            annotation = tables["sample_annotation"][annotation_token]
+            instance = tables["instance"][annotation["instance_token"]]
+            category = tables["category"][instance["category_token"]]
+            semantic = _category_semantic(category["name"])
+            if semantic is None:
+                continue
+            translation = annotation["translation"]
+            center_world = torch.tensor([translation[0], translation[1], translation[2], 1.0], dtype=torch.float32)
+            center_ego = world_to_ego @ center_world
+            box_to_world = _pose(annotation, annotation_token)
+            box_to_ego = world_to_ego @ box_to_world
+            yaw = math.atan2(float(box_to_ego[1, 0]), float(box_to_ego[0, 0]))
+            width, length = map(float, annotation["size"][:2])
+            boxes.append((semantic, (float(center_ego[0]), float(center_ego[1]), length, width, yaw)))
+    except (KeyError, TypeError, ValueError, IndexError) as exc:
+        raise DatasetFileError(f"sample {sample.get('token')} has invalid native annotations") from exc
+    return boxes
+
+def _temporal_content_hash(sample: TemporalSample) -> str:
+    digest = hashlib.sha256()
+    for name in (
+        "images", "intrinsics", "camera_to_ego", "timestamps", "instruction", "ego_to_world", "ego_speed",
+        "occupancy_targets", "occupancy_mask", "depth_targets", "depth_mask", "waypoint_targets", "waypoint_mask",
+        "collision_targets", "instruction_adherence_targets", "scene_token", "sample_token",
+    ):
+        value: Any = getattr(sample, name)
+        digest.update(name.encode("utf-8"))
+        if isinstance(value, torch.Tensor):
+            tensor = value.detach().cpu().contiguous()
+            digest.update(str(tensor.dtype).encode("ascii")); digest.update(json.dumps(list(tensor.shape)).encode("ascii")); digest.update(tensor.numpy().tobytes())
+        else:
+            digest.update(json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+    return digest.hexdigest()
+
 class NuScenesTemporalDataset:
     def __init__(self,index=None,manifest=None,split: str|None=None,config: ModelConfig=ModelConfig(),*,model_batches: Sequence[ModelBatch]=()):
         if not isinstance(config,ModelConfig): raise ValueError("config must be a ModelConfig")
-        self.index,self.manifest,self.split,self.config=index,manifest,split,config; self._batches=tuple(model_batches); self.exclusions={}; self.exclusion_counts={}
+        self.index,self.manifest,self.split,self.config=index,manifest,split,config; self._batches=tuple(model_batches); self.exclusions={}; self.exclusion_counts={}; self._map_cache={}
         if self._batches: self._anchors=tuple(range(len(self._batches))); return
         if index is None or manifest is None or split not in {"train","val","test"}: raise ValueError("index, manifest, and split are required")
         self.t=_tables(index.root,index.version); samples=self.t["sample"]
@@ -76,7 +151,11 @@ class NuScenesTemporalDataset:
         return path
     def __getitem__(self,pos):
         if self._batches:
-            v=self._batches[pos]; return TemporalSample(v.cameras.images[0],v.cameras.intrinsics[0],v.cameras.camera_to_ego[0],v.cameras.timestamps[0],v.instruction,v.ego_to_world[0],None if v.ego_speed is None else v.ego_speed[0],None if v.occupancy_targets is None else v.occupancy_targets[0],None if v.occupancy_mask is None else v.occupancy_mask[0],None if v.depth_targets is None else v.depth_targets[0],None if v.depth_mask is None else v.depth_mask[0],None if v.waypoint_targets is None else v.waypoint_targets[0],None if v.waypoint_mask is None else v.waypoint_mask[0],None if v.collision_targets is None else v.collision_targets[0],None if v.instruction_adherence_targets is None else v.instruction_adherence_targets[0])
+            v=self._batches[pos]
+            scene_token = v.scene_tokens[0] if v.scene_tokens is not None else ""
+            sample_token = v.sample_tokens[0] if v.sample_tokens is not None else ""
+            content_hash = v.content_hashes[0] if v.content_hashes is not None else (v.content_hash or "")
+            return TemporalSample(v.cameras.images[0],v.cameras.intrinsics[0],v.cameras.camera_to_ego[0],v.cameras.timestamps[0],v.instruction,v.ego_to_world[0],None if v.ego_speed is None else v.ego_speed[0],None if v.occupancy_targets is None else v.occupancy_targets[0],None if v.occupancy_mask is None else v.occupancy_mask[0],None if v.depth_targets is None else v.depth_targets[0],None if v.depth_mask is None else v.depth_mask[0],None if v.waypoint_targets is None else v.waypoint_targets[0],None if v.waypoint_mask is None else v.waypoint_mask[0],None if v.collision_targets is None else v.collision_targets[0],None if v.instruction_adherence_targets is None else v.instruction_adherence_targets[0],scene_token,sample_token,content_hash)
         anchor=self.t["sample"][self._anchors[pos]]; samples=self.t["sample"]; chain=[anchor]
         while len(chain)<self.config.historical_frames: chain.insert(0,samples[chain[0]["prev"]])
         images=[]; ks=[]; es=[]; ts=[]; poses=[]; depth=[]; dmask=[]
@@ -117,7 +196,23 @@ class NuScenesTemporalDataset:
             images.append(torch.stack(frame_images));ks.append(torch.stack(frame_k));es.append(torch.stack(frame_e));ts.append(float(row["timestamp"])/1e6);poses.append(pose);depth.append(torch.stack(frame_d));dmask.append(torch.stack(frame_m))
         future=[]; cur=anchor
         for _ in range(3): cur=samples[cur["next"]]; future.append(cur)
-        wp=future_waypoints([( _pose(self.t['ego_pose'][r['data'] and self.t['sample_data'][r['data'][CAMERAS[0]]]['ego_pose_token']],r['token']),float(r['timestamp'])/1e6) for r in [anchor]+future],0)
-        occ=rasterize_map_and_boxes([(str(x[0]),x[1]) for x in anchor.get("map_polygons",[])],[r.get("boxes",[]) for r in [anchor]+future],self.config.geometry)
+        target_rows=[anchor]+future
+        target_poses=[]
+        for row in target_rows:
+            front_data=self.t["sample_data"].get(row["data"].get(CAMERAS[0]))
+            pose_row=self.t["ego_pose"].get(front_data.get("ego_pose_token")) if front_data else None
+            if pose_row is None: raise CalibrationError(f"{row['token']} missing current/future ego pose")
+            target_poses.append(_pose(pose_row,row["token"]))
+        current_ego_to_world=target_poses[0]
+        wp=future_waypoints([(target_pose,float(row["timestamp"])/1e6) for row,target_pose in zip(target_rows,target_poses)],0)
+        try:
+            scene=self.t["scene"][anchor["scene_token"]]; log=self.t["log"][scene["log_token"]]; location=log["location"]
+        except (KeyError, TypeError) as exc:
+            raise DatasetFileError(f"scene {anchor.get('scene_token')} has invalid scene/log location") from exc
+        if location not in self._map_cache: self._map_cache[location]=_map_tables(self.index.root,location)
+        map_polygons=_drivable_polygons(self._map_cache[location],current_ego_to_world)
+        boxes=[_boxes_in_current_ego(self.t,row,current_ego_to_world) for row in target_rows]
+        occ=rasterize_map_and_boxes(map_polygons,boxes,self.config.geometry)
         instruction=derive_instruction(wp,torch.tensor([0.,0.])).text
-        return TemporalSample(torch.stack(images),torch.stack(ks),torch.stack(es),torch.tensor(ts),instruction,torch.stack(poses),torch.tensor([0.]),occ,torch.ones_like(occ,dtype=torch.bool),torch.stack(depth),torch.stack(dmask),wp,torch.ones(6,dtype=torch.bool),torch.tensor(0.),torch.tensor(1.),anchor["scene_token"],anchor["token"])
+        sample=TemporalSample(torch.stack(images),torch.stack(ks),torch.stack(es),torch.tensor(ts),instruction,torch.stack(poses),torch.tensor([0.]),occ,torch.ones_like(occ,dtype=torch.bool),torch.stack(depth),torch.stack(dmask),wp,torch.ones(6,dtype=torch.bool),torch.tensor(0.),torch.tensor(1.),anchor["scene_token"],anchor["token"])
+        return replace(sample,content_hash=_temporal_content_hash(sample))

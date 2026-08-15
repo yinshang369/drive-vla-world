@@ -39,12 +39,36 @@ def collate_model_batches(items: Sequence[object]) -> ModelBatch:
         tensors = [value.cpu() for value in values]
         if any(value.shape[1:] != tensors[0].shape[1:] for value in tensors): raise ValueError(f"{name} geometry differs across items")
         return torch.stack(tensors) if unbatched else torch.cat(tensors)
+    def identities(plural_name: str, singular_name: str | None = None) -> tuple[str, ...] | None:
+        if unbatched:
+            values = [getattr(item, singular_name or plural_name.removesuffix("s"), "") for item in items]
+            if all(not value for value in values): return None
+            if any(not isinstance(value, str) or not value for value in values): raise ValueError(f"{plural_name} must be present for every item or none")
+            return tuple(values)
+        groups = [getattr(item, plural_name, None) for item in items]
+        if plural_name == "content_hashes":
+            groups = [group if group is not None else ((item.content_hash,) if item.content_hash is not None and item.cameras.images.shape[0] == 1 else None) for item,group in zip(items,groups)]
+        if all(group is None for group in groups): return None
+        if any(group is None for group in groups): raise ValueError(f"{plural_name} must be present for every item or none")
+        return tuple(token for group in groups for token in group)
+    if unbatched:
+        instructions = [item.instruction for item in items]
+    else:
+        instructions = []
+        for item in items:
+            size=item.cameras.images.shape[0]
+            if isinstance(item.instruction,str):
+                if size != 1: raise ValueError("batched ModelBatch instruction must contain one value per item")
+                instructions.append(item.instruction)
+            else:
+                if len(item.instruction) != size: raise ValueError("batched ModelBatch instruction must contain one value per item")
+                instructions.extend(item.instruction)
     return ModelBatch(CameraBatch(images, intrinsics, extrinsics, timestamps),
-        [item.instruction for item in items], torch.stack([item.ego_to_world.cpu() for item in items]) if unbatched else torch.cat([item.ego_to_world.cpu() for item in items]),
+        instructions, torch.stack([item.ego_to_world.cpu() for item in items]) if unbatched else torch.cat([item.ego_to_world.cpu() for item in items]),
         ego_speed=cat("ego_speed"), occupancy_targets=cat("occupancy_targets"), occupancy_mask=cat("occupancy_mask"),
         depth_targets=cat("depth_targets"), depth_mask=cat("depth_mask"), waypoint_targets=cat("waypoint_targets"),
         waypoint_mask=cat("waypoint_mask"), collision_targets=cat("collision_targets"),
         instruction_adherence_targets=cat("instruction_adherence_targets"),
-        scene_tokens=tuple(getattr(item, "scene_token", "") or "batch" for item in items),
-        sample_tokens=tuple(getattr(item, "sample_token", "") or "batch" for item in items),
-        content_hashes=tuple(getattr(item, "content_hash", "unknown") or "unknown" for item in items))
+        scene_tokens=identities("scene_tokens", "scene_token"),
+        sample_tokens=identities("sample_tokens", "sample_token"),
+        content_hashes=identities("content_hashes", "content_hash"))

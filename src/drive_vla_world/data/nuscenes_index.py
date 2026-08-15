@@ -57,6 +57,15 @@ def _read_tables(root: Path, version: str) -> Dict[str, list]:
         if not isinstance(value, list):
             raise MissingTableError(f"required table must contain a JSON list: {table}")
         tables[table] = value
+    sensor_path = _resolve_under_root(root, table_dir / "sensor.json", "optional native table sensor")
+    if sensor_path.is_file():
+        try:
+            sensor_rows = json.loads(sensor_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise MissingTableError(f"invalid required table: sensor ({sensor_path})") from exc
+        if not isinstance(sensor_rows, list):
+            raise MissingTableError("required table must contain a JSON list: sensor")
+        tables["sensor"] = sensor_rows
     return tables
 
 
@@ -126,6 +135,7 @@ def build_index(root: Union[str, Path], version: str) -> DatasetIndex:
     scenes = _by_token(tables["scene"], "scene")
     samples = _by_token(tables["sample"], "sample")
     sample_data = _by_token(tables["sample_data"], "sample_data")
+    sensors = _by_token(tables.get("sensor", []), "sensor")
     calibrations = _by_token(tables["calibrated_sensor"], "calibrated_sensor")
     poses = _by_token(tables["ego_pose"], "ego_pose")
     indexed = []
@@ -137,7 +147,10 @@ def build_index(root: Union[str, Path], version: str) -> DatasetIndex:
         for channel in CAMERAS:
             data_token = data.get(channel)
             row = sample_data.get(data_token)
-            if row is None or row.get("sample_token") != token or row.get("channel") != channel:
+            calibration = calibrations.get(row.get("calibrated_sensor_token")) if row is not None else None
+            sensor = sensors.get(calibration.get("sensor_token")) if calibration is not None else None
+            actual_channel = sensor.get("channel") if sensor is not None else (row.get("channel") if row is not None else None)
+            if row is None or row.get("sample_token") != token or actual_channel != channel:
                 raise DatasetFileError(f"missing {channel} sample_data for sample {token}")
             calibration_token, pose_token = row.get("calibrated_sensor_token"), row.get("ego_pose_token")
             if calibration_token not in calibrations or pose_token not in poses:
@@ -152,7 +165,5 @@ def build_index(root: Union[str, Path], version: str) -> DatasetIndex:
                 raise DatasetFileError(f"{channel} for sample {token} has invalid timestamp")
             frames.append(CameraFrame(channel, data_token, _safe_file(resolved_root, row.get("filename"), channel, token), timestamp, intrinsic))
         timestamps = tuple(frame.timestamp for frame in frames)
-        if timestamps != tuple(sorted(timestamps)):
-            raise DatasetFileError(f"camera timestamps are not ordered for sample {token}")
         indexed.append(IndexedSample(token, scene_token, CAMERAS, tuple(frames), timestamps))
     return DatasetIndex(resolved_root, version, tuple(sorted(scenes)), tuple(sorted(indexed, key=lambda item: item.token)))

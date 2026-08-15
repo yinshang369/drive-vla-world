@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "drive-vla-world"
+version = "0.1.0"
+description = "A compact camera-only BEV world-model workbench."
+requires-python = ">=3.9"
+dependencies = [
+    "torch>=2.1,<2.2",
+    "torchvision>=0.16,<0.17",
+    "numpy>=1.24,<2",
+    "pydantic>=2.7,<3",
+    "pydantic-settings>=2.3,<3",
+    "typer>=0.12,<1",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8,<9"]
+
+[project.scripts]
+drive-vla-world = "drive_vla_world.cli:app"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+

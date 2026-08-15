@@ -25,6 +25,8 @@ drive-vla-world = "drive_vla_world.cli:app"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+drive_vla_world = ["data/*.json"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-

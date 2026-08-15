@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from functools import lru_cache
-from pathlib import Path
+from importlib.resources import files
 import torch
 
 from drive_vla_world.config import GeometryConfig, ModelConfig
@@ -15,8 +15,7 @@ from drive_vla_world.domain import CameraBatch, ModelBatch
 @lru_cache(maxsize=1)
 def synthetic_scene_spec() -> dict[str, object]:
     """Load and validate the checked-in sole specification for the analytical scene."""
-    path = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "synthetic_scene.json"
-    scene = json.loads(path.read_text(encoding="utf-8"))
+    scene = json.loads(files("drive_vla_world.data").joinpath("synthetic_scene.json").read_text(encoding="utf-8"))
     required = {"schema_version": 1, "source": "synthetic", "instruction": "turn left"}
     if not all(scene.get(key) == value for key, value in required.items()):
         raise ValueError("synthetic scene fixture has an unsupported identity")

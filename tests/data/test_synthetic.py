@@ -1,4 +1,6 @@
 import torch
+from importlib.resources import files
+from pathlib import Path
 
 from drive_vla_world.data.synthetic import SyntheticDataset, synthetic_scene_spec
 
@@ -28,3 +30,23 @@ def test_checked_in_scene_spec_is_validated_and_drives_dataset_dimensions() -> N
     assert scene["source"] == "synthetic"
     assert sample.cameras.images.shape[1:3] == (scene["frames"], scene["cameras"])
     assert sample.occupancy_targets.shape[-2:] == (scene["bev_cells"], scene["bev_cells"])
+
+
+def test_checked_in_fixture_matches_packaged_canonical_scene_spec() -> None:
+    """Publishing a different test fixture would make installed smoke semantics drift."""
+    fixture = Path(__file__).parents[1] / "fixtures" / "synthetic_scene.json"
+    packaged = files("drive_vla_world.data").joinpath("synthetic_scene.json")
+    assert fixture.read_bytes() == packaged.read_bytes()
+
+
+def test_scene_spec_drives_every_small_production_model_dimension() -> None:
+    """Hard-coding smoke dimensions outside the canonical spec breaks package reproducibility."""
+    from drive_vla_world.data.synthetic import synthetic_model_config
+    scene, config = synthetic_scene_spec(), synthetic_model_config()
+    assert config.image_height == config.image_width == scene["image_size"]
+    assert config.geometry.bev_shape == (scene["bev_cells"], scene["bev_cells"])
+    assert config.geometry.depth_bins == scene["depth_bins"]
+    assert (config.occupancy_horizons, config.occupancy_classes) == (scene["occupancy_horizons"], scene["occupancy_classes"])
+    assert config.camera_count == scene["cameras"]
+    assert config.waypoint_count == scene["waypoints"]
+    assert len(scene["moving_objects"]) == 2

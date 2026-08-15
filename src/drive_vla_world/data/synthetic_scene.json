@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "source": "synthetic",
+  "instruction": "turn left",
+  "frames": 3,
+  "cameras": 6,
+  "image_size": 16,
+  "bev_cells": 12,
+  "depth_bins": 2,
+  "occupancy_horizons": 4,
+  "occupancy_classes": 4,
+  "waypoints": 6,
+  "moving_objects": ["vehicle", "pedestrian"]
+}

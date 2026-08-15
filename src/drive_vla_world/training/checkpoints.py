@@ -16,6 +16,14 @@ class CheckpointError(ValueError):
     pass
 
 
+def _portable(value: Any) -> bool:
+    if value is None or isinstance(value, (bool, int, float, str, torch.Tensor)):
+        return True
+    if isinstance(value, (list, tuple)):
+        return all(_portable(item) for item in value)
+    return isinstance(value, dict) and all(isinstance(key, str) and _portable(item) for key, item in value.items())
+
+
 def canonical_config_hash(config: Mapping[str, Any] | Any) -> str:
     value = asdict(config) if is_dataclass(config) else config
     encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
@@ -23,6 +31,8 @@ def canonical_config_hash(config: Mapping[str, Any] | Any) -> str:
 
 
 def save_checkpoint(path: str | Path, model: torch.nn.Module, config: Mapping[str, Any] | Any, *, epoch: int, optimizer: torch.optim.Optimizer | None = None, scheduler: Any = None, extra: Mapping[str, Any] | None = None) -> Path:
+    if extra is not None and not _portable(extra):
+        raise CheckpointError("checkpoint extra must contain only tensors and portable primitives")
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     payload: dict[str, Any] = {"schema_version": SCHEMA_VERSION, "config_hash": canonical_config_hash(config), "epoch": int(epoch), "model_state_dict": model.state_dict()}

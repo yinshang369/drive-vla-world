@@ -41,8 +41,9 @@ class ExperimentRun:
 
 
 class ArtifactStore:
-    def __init__(self, root: str | Path) -> None:
-        self.root = Path(root).resolve()
+    """Store runs below an explicit root, defaulting to ``runtime/experiments``."""
+    def __init__(self, root: str | Path | None = None) -> None:
+        self.root = Path(root if root is not None else Path.cwd() / "runtime" / "experiments").resolve()
 
     def create(self, config: Mapping[str, Any]) -> ExperimentRun:
         self.root.mkdir(parents=True, exist_ok=True)

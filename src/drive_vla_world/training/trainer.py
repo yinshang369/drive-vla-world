@@ -7,6 +7,7 @@ from pathlib import Path
 import random
 import hashlib
 import json
+from importlib import metadata
 import subprocess
 import sys
 import time
@@ -50,14 +51,23 @@ class Trainer:
 
     def _seed(self) -> int:
         seed = int(self.config.get("seed", 7)); random.seed(seed); np.random.seed(seed); torch.manual_seed(seed)
+        workspace = os.environ.get("CUBLAS_WORKSPACE_CONFIG")
+        if torch.cuda.is_initialized() and workspace not in {":4096:8", ":16:8"}:
+            raise RuntimeError("CUDA was initialized without CUBLAS_WORKSPACE_CONFIG; restart with CUBLAS_WORKSPACE_CONFIG=:4096:8 before CUDA initialization")
         os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
-        torch.use_deterministic_algorithms(True, warn_only=True)
+        torch.use_deterministic_algorithms(True, warn_only=False)
         if torch.backends.cudnn.is_available(): torch.backends.cudnn.deterministic, torch.backends.cudnn.benchmark = True, False
         return seed
 
     def _environment(self, seed: int) -> dict[str, Any]:
         cuda = torch.cuda.is_available()
-        return {"git_commit": _git_commit(), "python": sys.version.split()[0], "torch": torch.__version__, "cuda": torch.version.cuda, "gpu_name": torch.cuda.get_device_name(0) if cuda else None, "gpu_memory_bytes": torch.cuda.get_device_properties(0).total_memory if cuda else 0, "seed": seed, "dataset_source": self.config.get("source", "unknown")}
+        def version(package: str) -> str:
+            try:
+                return metadata.version(package)
+            except metadata.PackageNotFoundError:
+                return "not-installed"
+        versions = {package: version(package) for package in ("torch", "torchvision", "numpy", "pydantic", "pydantic-settings", "typer")}
+        return {"git_commit": _git_commit(), "python": sys.version.split()[0], "torch": torch.__version__, "cuda": torch.version.cuda, "gpu_name": torch.cuda.get_device_name(0) if cuda else None, "gpu_memory_bytes": torch.cuda.get_device_properties(0).total_memory if cuda else 0, "seed": seed, "dataset_source": self.config.get("source", "unknown"), "package_versions": versions}
 
     def fit(self) -> ExperimentResult:
         run = self.store.create(self.config); seed = self._seed(); started = time.perf_counter()
@@ -89,14 +99,16 @@ class Trainer:
         amp = bool(self.config.get("amp", True)) and device.type == "cuda"
         scaler_factory = getattr(torch.amp, "GradScaler", None)
         scaler = scaler_factory(device.type, enabled=amp) if scaler_factory else torch.cuda.amp.GradScaler(enabled=amp)
-        losses: list[float] = []; components: dict[str, float] = {}; counts: dict[str, int] = {}
+        losses: list[float] = []; validation_losses: list[float] = []; components: dict[str, float] = {}; counts: dict[str, int] = {}
         try:
             for epoch in range(epochs):
                 freeze = epoch < int(self.config.get("freeze_backbone_epochs", 1))
                 for name, parameter in self.model.named_parameters():
                     if "backbone" in name: parameter.requires_grad = not freeze
                 self.model.train(); optimizer.zero_grad(set_to_none=True)
+                batch_count = 0
                 for index, batch in enumerate(self.train_data):
+                    batch_count += 1
                     batch = _move(batch, device)
                     with torch.autocast(device_type=device.type, enabled=amp):
                         report = self.loss_fn(self.model(batch), batch, self.config.get("loss_weights")); loss = report.total / accumulation
@@ -104,10 +116,21 @@ class Trainer:
                     if (index + 1) % accumulation == 0:
                         scaler.unscale_(optimizer); torch.nn.utils.clip_grad_norm_(self.model.parameters(), float(self.config.get("gradient_clip_norm", 1.0))); scaler.step(optimizer); scaler.update(); optimizer.zero_grad(set_to_none=True)
                     losses.append(float(report.total.detach().cpu())); components = {key: float(value.detach().cpu()) for key, value in report.components.items()}; counts = dict(report.valid_counts)
-                if (index + 1) % accumulation:
+                if not batch_count:
+                    raise ValueError("train_data is empty")
+                if batch_count % accumulation:
                     scaler.unscale_(optimizer); torch.nn.utils.clip_grad_norm_(self.model.parameters(), float(self.config.get("gradient_clip_norm", 1.0))); scaler.step(optimizer); scaler.update(); optimizer.zero_grad(set_to_none=True)
                 scheduler.step()
+                if self.val_data is not None and (epoch + 1) % int(self.config.get("evaluation_interval", 1)) == 0:
+                    self.model.eval(); values: list[float] = []
+                    with torch.no_grad():
+                        for batch in self.val_data:
+                            batch = _move(batch, device)
+                            with torch.autocast(device_type=device.type, enabled=amp):
+                                values.append(float(self.loss_fn(self.model(batch), batch, self.config.get("loss_weights")).total.detach().cpu()))
+                    if values:
+                        validation_losses.append(sum(values) / len(values))
         except KeyboardInterrupt:
             save_checkpoint(run.path / "interrupted.pt", self.model, self.config, epoch=epoch, optimizer=optimizer, scheduler=scheduler); raise
         save_checkpoint(run.path / "checkpoint.pt", self.model, self.config, epoch=epochs, optimizer=optimizer, scheduler=scheduler, extra={"loss_components": components, "valid_counts": counts})
-        return {"losses": losses, "loss_components": components, "valid_counts": counts, "peak_memory_bytes": torch.cuda.max_memory_allocated(device) if device.type == "cuda" else 0}
+        return {"losses": losses, "validation_losses": validation_losses, "loss_components": components, "valid_counts": counts, "peak_memory_bytes": torch.cuda.max_memory_allocated(device) if device.type == "cuda" else 0}

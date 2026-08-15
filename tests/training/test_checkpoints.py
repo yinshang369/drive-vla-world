@@ -21,3 +21,17 @@ def test_checkpoint_rejects_unknown_schema(tmp_path) -> None:
     torch.save({"schema_version": 99, "config_hash": "x", "model_state_dict": {}}, path)
     with pytest.raises(CheckpointError, match="schema"):
         load_checkpoint(path, torch.nn.Linear(2, 1), {"model": "tiny"})
+
+
+def test_checkpoint_rejects_nonportable_extra_before_writing(tmp_path) -> None:
+    """Arbitrary Python objects make weights-only restoration unsafe."""
+    path = tmp_path / "unsafe.pt"
+    with pytest.raises(CheckpointError, match="extra"):
+        save_checkpoint(path, torch.nn.Linear(2, 1), {"model": "tiny"}, epoch=1, extra={"bad": object()})
+    assert not path.exists()
+
+
+def test_checkpoint_round_trips_with_weights_only_loader(tmp_path) -> None:
+    """A checkpoint must remain readable by Torch's safe weights-only loader."""
+    path = save_checkpoint(tmp_path / "safe.pt", torch.nn.Linear(2, 1), {"model": "tiny"}, epoch=1, extra={"counts": [1, 2]})
+    assert torch.load(path, map_location="cpu", weights_only=True)["extra"] == {"counts": [1, 2]}

@@ -2,6 +2,7 @@ import torch
 from types import SimpleNamespace
 import json
 from pathlib import Path
+import pytest
 
 from drive_vla_world.training.trainer import Trainer
 
@@ -31,3 +32,29 @@ def test_two_epoch_synthetic_training_writes_replayable_artifacts(tmp_path) -> N
     manifest = json.loads((Path(result.run_dir) / "manifest.json").read_text())
     assert manifest["dataset_source"] == "synthetic"
     assert manifest["config_hash"]
+
+
+def test_evaluation_interval_records_validation_loss(tmp_path) -> None:
+    """Skipping validation at the configured interval hides model evaluation."""
+    model = torch.nn.Linear(1, 1)
+    batch = torch.tensor([[1.0]])
+    def loss_fn(output, expected, _weights):
+        value = (output - expected).square().mean()
+        return SimpleNamespace(total=value, components={"tiny": value}, valid_counts={"tiny": 1})
+    result = Trainer({"source": "synthetic", "epochs": 2, "evaluation_interval": 1, "gradient_accumulation_steps": 1, "amp": False, "device": "cpu"}, artifact_root=tmp_path, model=model, train_data=[batch], val_data=[batch], loss_fn=loss_fn).fit()
+    assert len(result.metrics["validation_losses"]) == 2
+
+
+def test_empty_train_data_has_clear_error(tmp_path) -> None:
+    """An empty iterable must not fail with an unbound local variable."""
+    with pytest.raises(ValueError, match="train_data is empty"):
+        Trainer({"device": "cpu"}, artifact_root=tmp_path, model=torch.nn.Linear(1, 1), train_data=[]).fit()
+
+
+def test_determinism_rejects_cuda_initialized_without_workspace(monkeypatch, tmp_path) -> None:
+    """Setting the workspace after CUDA initialization cannot make CuBLAS deterministic."""
+    monkeypatch.delenv("CUBLAS_WORKSPACE_CONFIG", raising=False)
+    monkeypatch.setattr(torch.cuda, "is_initialized", lambda: True)
+    trainer = Trainer({}, artifact_root=tmp_path, step=lambda: None)
+    with pytest.raises(RuntimeError, match="before CUDA initialization"):
+        trainer._seed()

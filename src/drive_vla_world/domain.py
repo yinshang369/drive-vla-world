@@ -110,6 +110,7 @@ class ModelBatch:
     waypoint_mask: Optional[Tensor] = None
     collision_targets: Optional[Tensor] = None
     instruction_adherence_targets: Optional[Tensor] = None
+    content_hash: Optional[str] = None
 
     def __post_init__(self) -> None:
         batch, steps = self.cameras.images.shape[:2]
@@ -130,6 +131,8 @@ class ModelBatch:
         if not torch.allclose(self.ego_to_world[..., 3, :], expected_bottom, atol=1e-6, rtol=0):
             raise ValueError("ego_to_world bottom row must be [0, 0, 0, 1]")
         self._validate_supervision(batch, steps)
+        if self.content_hash is not None and (not isinstance(self.content_hash, str) or not self.content_hash):
+            raise ValueError("content_hash must be a non-empty string when provided")
 
     def _validate_supervision(self, batch: int, steps: int) -> None:
         for name in ("occupancy_targets", "depth_targets", "waypoint_targets", "collision_targets", "instruction_adherence_targets"):

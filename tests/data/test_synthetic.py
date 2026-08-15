@@ -43,6 +43,7 @@ def test_scene_spec_drives_every_small_production_model_dimension() -> None:
     """Hard-coding smoke dimensions outside the canonical spec breaks package reproducibility."""
     from drive_vla_world.data.synthetic import synthetic_model_config
     scene, config = synthetic_scene_spec(), synthetic_model_config()
+    assert config.historical_frames == scene["frames"]
     assert config.image_height == config.image_width == scene["image_size"]
     assert config.geometry.bev_shape == (scene["bev_cells"], scene["bev_cells"])
     assert config.geometry.depth_bins == scene["depth_bins"]

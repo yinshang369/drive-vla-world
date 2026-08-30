@@ -83,3 +83,19 @@ def test_model_batch_requires_one_instruction_per_sample() -> None:
         ModelBatch(cameras, "go straight", poses)
     with pytest.raises(ValueError, match="one instruction per sample"):
         ModelBatch(cameras, ("go straight", "turn left"), poses)
+
+
+def test_model_batch_accepts_documented_instruction_provenance() -> None:
+    from drive_vla_world.domain import INSTRUCTION_PROVENANCE
+
+    assert INSTRUCTION_PROVENANCE == frozenset({"trajectory_heuristic", "fixture_authored"})
+    cameras = CameraBatch(**valid_camera_inputs())
+    batch = ModelBatch(cameras, ("go straight",), torch.eye(4).expand(1, 3, 4, 4), instruction_provenance=("trajectory_heuristic",))
+    assert batch.instruction_provenance == ("trajectory_heuristic",)
+
+
+@pytest.mark.parametrize("provenance", [("undocumented",), ("trajectory_heuristic", "fixture_authored"), "trajectory_heuristic"])
+def test_model_batch_rejects_undocumented_or_misaligned_provenance(provenance) -> None:
+    cameras = CameraBatch(**valid_camera_inputs())
+    with pytest.raises(ValueError, match="instruction_provenance"):
+        ModelBatch(cameras, ("go straight",), torch.eye(4).expand(1, 3, 4, 4), instruction_provenance=provenance)

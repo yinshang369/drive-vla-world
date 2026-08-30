@@ -72,4 +72,5 @@ def collate_model_batches(items: Sequence[object]) -> ModelBatch:
         instruction_adherence_targets=cat("instruction_adherence_targets"), instruction_adherence_mask=cat("instruction_adherence_mask"),
         scene_tokens=identities("scene_tokens", "scene_token"),
         sample_tokens=identities("sample_tokens", "sample_token"),
-        content_hashes=identities("content_hashes", "content_hash"))
+        content_hashes=identities("content_hashes", "content_hash"),
+        instruction_provenance=identities("instruction_provenance", "instruction_provenance"))

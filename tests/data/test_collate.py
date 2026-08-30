@@ -16,6 +16,7 @@ def test_collate_stacks_unbatched_model_batches_and_preserves_metadata() -> None
     assert batch.waypoint_targets.shape == (2, 6, 2)
     assert batch.instruction == ("turn left", "turn left")
     assert batch.content_hashes == (items[0].content_hash, items[1].content_hash)
+    assert batch.instruction_provenance == ("fixture_authored", "fixture_authored")
 
 
 def test_from_model_batches_preserves_plural_identity_through_collate() -> None:

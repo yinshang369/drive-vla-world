@@ -35,7 +35,7 @@ def test_object_style_metrics_use_explicit_batch_targets():
     report = compute_metrics(output, batch, geometry=GeometryConfig((-0.5, 0.5, 1.0), (-0.5, 0.5, 1.0)))
     assert report.metrics["occupancy_miou"].value == 1.0
     assert report.metrics["collision_proxy_rate"].denominator == 1
-    assert report.metrics["instruction_adherence_rate"].value == 1.0
+    assert report.metrics["instruction_consistency_rate"].value == 1.0
 
 
 def test_metrics_emit_current_and_each_future_horizon_key():
@@ -57,14 +57,14 @@ def test_mapping_with_no_waypoint_horizon_returns_empty_fde_evidence():
     assert report.metrics["fde"].denominator == 0
 
 
-def test_instruction_adherence_uses_label_generation_sign_convention_per_sample() -> None:
+def test_instruction_consistency_uses_label_generation_sign_convention_per_sample() -> None:
     waypoints = torch.tensor([[[1.0, 1.0]], [[1.0, -1.0]]])
     report = compute_metrics(
         {"waypoints": waypoints},
         {"instruction": ("turn left", "turn right"), "ego_speed": torch.tensor([4.0, 4.0])},
     )
-    assert report.metrics["instruction_adherence_rate"].value == 1.0
-    assert report.metrics["instruction_adherence_rate"].denominator == 2
+    assert report.metrics["instruction_consistency_rate"].value == 1.0
+    assert report.metrics["instruction_consistency_rate"].denominator == 2
 
 
 def test_collision_proxy_converts_metres_with_asymmetric_nonunit_bev() -> None:
@@ -125,7 +125,7 @@ def test_semantic_ids_and_behavioral_metrics_worsen_under_adversarial_prediction
         "dynamic_iou/pedestrian",
         "occupancy_miou/current",
         "occupancy_miou/future",
-        "instruction_adherence_rate",
+        "instruction_consistency_rate",
     ):
         assert good[key].value > bad[key].value
     assert good["collision_proxy_rate/target"].value < bad["collision_proxy_rate/target"].value

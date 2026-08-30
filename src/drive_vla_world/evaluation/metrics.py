@@ -118,7 +118,14 @@ def _collision_metric(
     return _ratio(collisions, denominator)
 
 
-def _instruction_adherence(instruction: Any, waypoints: Tensor, ego_speed: Any) -> MetricValue:
+def _instruction_consistency(instruction: Any, waypoints: Tensor, ego_speed: Any) -> MetricValue:
+    """Compare the input instruction with the behaviour implied by *predicted* waypoints.
+
+    This is the predicted-trajectory–instruction consistency rate: the same
+    rule that generates controlled-language instructions is applied to the
+    model's own waypoint prediction.  It is NOT an independent navigation
+    success rate and native data never supplies a supervision label for it.
+    """
     if not isinstance(instruction, (tuple, list)) or len(instruction) != waypoints.shape[0] or waypoints.shape[1] == 0:
         return MetricValue(None, 0.0, 0)
     speed = ego_speed.to(waypoints.device).reshape(-1) if isinstance(ego_speed, Tensor) else None
@@ -165,7 +172,7 @@ def compute_metrics(output: Any, batch: Any, *, geometry: GeometryConfig = Geome
             result["fde"] = _ratio(errors[:, -1][final_valid].sum(), final_valid.sum())
 
     if isinstance(waypoints, Tensor):
-        result["instruction_adherence_rate"] = _instruction_adherence(
+        result["instruction_consistency_rate"] = _instruction_consistency(
             _get(batch, "instruction"), waypoints, _get(batch, "ego_speed")
         )
         if isinstance(prediction, Tensor) and isinstance(valid_occupancy, Tensor):

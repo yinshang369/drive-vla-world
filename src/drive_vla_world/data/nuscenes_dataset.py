@@ -26,7 +26,7 @@ CAMERAS=("CAM_FRONT","CAM_FRONT_LEFT","CAM_FRONT_RIGHT","CAM_BACK","CAM_BACK_LEF
 class TemporalSample:
     images: torch.Tensor; intrinsics: torch.Tensor; camera_to_ego: torch.Tensor; timestamps: torch.Tensor; instruction: str; ego_to_world: torch.Tensor
     ego_speed: torch.Tensor|None=None; ego_yaw_rate: torch.Tensor|None=None; occupancy_targets: torch.Tensor|None=None; occupancy_mask: torch.Tensor|None=None; depth_targets: torch.Tensor|None=None; depth_mask: torch.Tensor|None=None; waypoint_targets: torch.Tensor|None=None; waypoint_mask: torch.Tensor|None=None; collision_targets: torch.Tensor|None=None; collision_mask: torch.Tensor|None=None; instruction_adherence_targets: torch.Tensor|None=None; instruction_adherence_mask: torch.Tensor|None=None
-    scene_token: str=""; sample_token: str=""; content_hash: str=""
+    scene_token: str=""; sample_token: str=""; content_hash: str=""; instruction_provenance: str=""
 
 def _tables(root: Path, version: str) -> dict:
     out={}
@@ -109,6 +109,7 @@ def _temporal_content_hash(sample: TemporalSample) -> str:
         "images", "intrinsics", "camera_to_ego", "timestamps", "instruction", "ego_to_world", "ego_speed", "ego_yaw_rate",
         "occupancy_targets", "occupancy_mask", "depth_targets", "depth_mask", "waypoint_targets", "waypoint_mask",
         "collision_targets", "collision_mask", "instruction_adherence_targets", "instruction_adherence_mask", "scene_token", "sample_token",
+        "instruction_provenance",
     ):
         value: Any = getattr(sample, name)
         digest.update(name.encode("utf-8"))
@@ -191,7 +192,8 @@ class NuScenesTemporalDataset:
             scene_token = v.scene_tokens[row_index] if v.scene_tokens is not None else ""
             sample_token = v.sample_tokens[row_index] if v.sample_tokens is not None else ""
             content_hash = v.content_hashes[row_index] if v.content_hashes is not None else ((v.content_hash or "") if size == 1 else "")
-            return TemporalSample(images=v.cameras.images[row_index],intrinsics=v.cameras.intrinsics[row_index],camera_to_ego=v.cameras.camera_to_ego[row_index],timestamps=v.cameras.timestamps[row_index],instruction=instruction,ego_to_world=v.ego_to_world[row_index],ego_speed=None if v.ego_speed is None else v.ego_speed[row_index],ego_yaw_rate=None if v.ego_yaw_rate is None else v.ego_yaw_rate[row_index],occupancy_targets=None if v.occupancy_targets is None else v.occupancy_targets[row_index],occupancy_mask=None if v.occupancy_mask is None else v.occupancy_mask[row_index],depth_targets=None if v.depth_targets is None else v.depth_targets[row_index],depth_mask=None if v.depth_mask is None else v.depth_mask[row_index],waypoint_targets=None if v.waypoint_targets is None else v.waypoint_targets[row_index],waypoint_mask=None if v.waypoint_mask is None else v.waypoint_mask[row_index],collision_targets=None if v.collision_targets is None else v.collision_targets[row_index],collision_mask=None if v.collision_mask is None else v.collision_mask[row_index],instruction_adherence_targets=None if v.instruction_adherence_targets is None else v.instruction_adherence_targets[row_index],instruction_adherence_mask=None if v.instruction_adherence_mask is None else v.instruction_adherence_mask[row_index],scene_token=scene_token,sample_token=sample_token,content_hash=content_hash)
+            provenance = v.instruction_provenance[row_index] if v.instruction_provenance is not None else ""
+            return TemporalSample(images=v.cameras.images[row_index],intrinsics=v.cameras.intrinsics[row_index],camera_to_ego=v.cameras.camera_to_ego[row_index],timestamps=v.cameras.timestamps[row_index],instruction=instruction,ego_to_world=v.ego_to_world[row_index],ego_speed=None if v.ego_speed is None else v.ego_speed[row_index],ego_yaw_rate=None if v.ego_yaw_rate is None else v.ego_yaw_rate[row_index],occupancy_targets=None if v.occupancy_targets is None else v.occupancy_targets[row_index],occupancy_mask=None if v.occupancy_mask is None else v.occupancy_mask[row_index],depth_targets=None if v.depth_targets is None else v.depth_targets[row_index],depth_mask=None if v.depth_mask is None else v.depth_mask[row_index],waypoint_targets=None if v.waypoint_targets is None else v.waypoint_targets[row_index],waypoint_mask=None if v.waypoint_mask is None else v.waypoint_mask[row_index],collision_targets=None if v.collision_targets is None else v.collision_targets[row_index],collision_mask=None if v.collision_mask is None else v.collision_mask[row_index],instruction_adherence_targets=None if v.instruction_adherence_targets is None else v.instruction_adherence_targets[row_index],instruction_adherence_mask=None if v.instruction_adherence_mask is None else v.instruction_adherence_mask[row_index],scene_token=scene_token,sample_token=sample_token,content_hash=content_hash,instruction_provenance=provenance)
         anchor=self.t["sample"][self._anchors[pos]]; samples=self.t["sample"]; chain=[anchor]
         while len(chain)<self.config.historical_frames: chain.insert(0,samples[chain[0]["prev"]])
         images=[]; ks=[]; es=[]; ts=[]; poses=[]; depth=[]; dmask=[]
@@ -247,6 +249,13 @@ class NuScenesTemporalDataset:
         instruction_speeds=torch.cat((historical_speeds[-1:],future_speeds))
         instruction=derive_instruction(wp,instruction_speeds).text
         collision=_collision_label(wp,occ,self.config)
-        adherence=torch.tensor(float(derive_instruction(wp,instruction_speeds).text==instruction),dtype=torch.float32)
-        sample=TemporalSample(images=torch.stack(images),intrinsics=torch.stack(ks),camera_to_ego=torch.stack(es),timestamps=torch.tensor(ts),instruction=instruction,ego_to_world=torch.stack(poses),ego_speed=historical_speeds[-1],ego_yaw_rate=historical_yaw_rates[-1],occupancy_targets=occ,occupancy_mask=torch.ones_like(occ,dtype=torch.bool),depth_targets=torch.stack(depth),depth_mask=torch.stack(dmask),waypoint_targets=wp,waypoint_mask=torch.ones(6,dtype=torch.bool),collision_targets=collision,collision_mask=torch.tensor(True),instruction_adherence_targets=adherence,instruction_adherence_mask=torch.tensor(True),scene_token=anchor["scene_token"],sample_token=anchor["token"])
+        # The instruction above was auto-derived from the same waypoints that the
+        # label would be checked against, so a self-consistent "adherence" label
+        # would be 1 by construction.  Native samples therefore carry a neutral
+        # target and an explicitly disabled supervision mask; instruction
+        # consistency is only ever measured at evaluation time from *predicted*
+        # waypoints (see evaluation.metrics._instruction_consistency).
+        adherence=torch.zeros((),dtype=torch.float32)
+        adherence_mask=torch.zeros((),dtype=torch.bool)
+        sample=TemporalSample(images=torch.stack(images),intrinsics=torch.stack(ks),camera_to_ego=torch.stack(es),timestamps=torch.tensor(ts),instruction=instruction,ego_to_world=torch.stack(poses),ego_speed=historical_speeds[-1],ego_yaw_rate=historical_yaw_rates[-1],occupancy_targets=occ,occupancy_mask=torch.ones_like(occ,dtype=torch.bool),depth_targets=torch.stack(depth),depth_mask=torch.stack(dmask),waypoint_targets=wp,waypoint_mask=torch.ones(6,dtype=torch.bool),collision_targets=collision,collision_mask=torch.tensor(True),instruction_adherence_targets=adherence,instruction_adherence_mask=adherence_mask,scene_token=anchor["scene_token"],sample_token=anchor["token"],instruction_provenance="trajectory_heuristic")
         return replace(sample,content_hash=_temporal_content_hash(sample))

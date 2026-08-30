@@ -26,6 +26,7 @@ def test_synthetic_scene_exercises_full_model_batch_contract() -> None:
     assert sample.depth_targets[sample.depth_mask].unique().tolist() == [0]
     assert sample.collision_targets.tolist() == [0.0]
     assert sample.instruction_adherence_targets.tolist() == [1.0]
+    assert sample.instruction_provenance == ("fixture_authored",)
 
 
 def test_checked_in_scene_spec_is_validated_and_drives_dataset_dimensions() -> None:

@@ -1,12 +1,29 @@
-device_profile: gtx-1660-ti-6gb
-source: synthetic
+# DriveVLA-World default profile for a GTX 1660 Ti 6 GB with real nuScenes-mini.
+#
+# Every training-relevant knob lives here; the native path has no hidden
+# built-in model profile.  Data stays outside the git repository.
+source: nuscenes_mini
 workers: 2
+
+# Scene-isolated split protocol (never sample-level; test split is disjoint).
+seed: 17
+split_ratios: [0.8, 0.1, 0.1]
+
+# Model profile (plan default; downgrade ladder on OOM is fixed in code).
 image_size: [256, 448]
 bev_shape: [100, 100]
+bev_resolution: 0.5
 depth_bins: 16
+depth_bound: [0.0, 80.0]
+historical_frames: 3
+# camera_count is fixed at 6 by the six-camera contract.
+
+# Runtime profile.
+device: cuda          # resolved to cpu automatically when CUDA is absent
 amp: true
 batch_size: 1
 gradient_accumulation_steps: 4
+feature_channels: 4
 freeze_backbone_epochs: 1
 epochs: 2
 evaluation_interval: 1

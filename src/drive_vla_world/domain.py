@@ -6,6 +6,11 @@ from typing import Optional, Tuple
 import torch
 from torch import Tensor
 
+# Documented instruction origins.  ``trajectory_heuristic`` means the text was
+# auto-derived from future motion, so it is a controlled language input and
+# never independent supervision; ``fixture_authored`` marks checked-in demo text.
+INSTRUCTION_PROVENANCE = frozenset({"trajectory_heuristic", "fixture_authored"})
+
 
 @dataclass(frozen=True, init=False)
 class CameraBatch:
@@ -117,6 +122,7 @@ class ModelBatch:
     scene_tokens: Optional[Tuple[str, ...]] = None
     sample_tokens: Optional[Tuple[str, ...]] = None
     content_hashes: Optional[Tuple[str, ...]] = None
+    instruction_provenance: Optional[Tuple[str, ...]] = None
 
     def __post_init__(self) -> None:
         batch, steps = self.cameras.images.shape[:2]
@@ -149,6 +155,17 @@ class ModelBatch:
             value = getattr(self, name)
             if value is not None and (not isinstance(value, tuple) or len(value) != batch or any(not isinstance(token, str) or not token for token in value)):
                 raise ValueError(f"{name} must be non-empty strings with one value per batch item")
+        if self.instruction_provenance is not None:
+            provenance = self.instruction_provenance
+            if (
+                not isinstance(provenance, tuple)
+                or len(provenance) != batch
+                or any(value not in INSTRUCTION_PROVENANCE for value in provenance)
+            ):
+                raise ValueError(
+                    "instruction_provenance must contain one documented value per batch item: "
+                    + ", ".join(sorted(INSTRUCTION_PROVENANCE))
+                )
 
     def _validate_supervision(self, batch: int, steps: int) -> None:
         for name in ("occupancy_targets", "depth_targets", "waypoint_targets", "collision_targets", "instruction_adherence_targets"):

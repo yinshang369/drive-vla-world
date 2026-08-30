@@ -116,6 +116,7 @@ def compute_sample_content_hash(sample: ModelBatch) -> str:
         "camera_to_ego": sample.cameras.camera_to_ego,
         "timestamps": sample.cameras.timestamps,
         "instruction": sample.instruction,
+        "instruction_provenance": sample.instruction_provenance,
         "ego_to_world": sample.ego_to_world,
         "ego_speed": sample.ego_speed,
         "occupancy_targets": sample.occupancy_targets,
@@ -211,5 +212,6 @@ class SyntheticDataset:
             waypoint_mask=torch.ones(1, waypoints, dtype=torch.bool),
             collision_targets=torch.tensor([0.0]),
             instruction_adherence_targets=torch.tensor([1.0]),
+            instruction_provenance=("fixture_authored",),
         )
         return replace(sample, content_hash=compute_sample_content_hash(sample))

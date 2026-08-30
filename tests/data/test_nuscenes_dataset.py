@@ -45,7 +45,9 @@ def test_real_nuscenes_root_contract() -> None:
     assert item.depth_targets[item.depth_mask].max() < config.geometry.depth_bins
     assert item.ego_speed.item() >= 0 and torch.isfinite(item.ego_yaw_rate)
     assert item.instruction in {"go straight", "turn left", "turn right", "slow down"}
-    assert item.collision_mask.item() and item.instruction_adherence_mask.item()
+    assert item.instruction_provenance == "trajectory_heuristic"
+    assert not item.instruction_adherence_mask.item()
+    assert item.instruction_adherence_targets.item() == 0.0
 
 
 def _raw_scene(root: Path, frames: int = 7) -> tuple[object, object]:
@@ -107,7 +109,36 @@ def test_raw_tables_yield_only_anchor_with_three_history_and_three_future(tmp_pa
     assert item.ego_yaw_rate.item() == pytest.approx(0.0)
     assert item.instruction == "slow down"
     assert item.collision_mask.item()
-    assert item.instruction_adherence_mask.item()
+    assert item.instruction_provenance == "trajectory_heuristic"
+
+
+def test_fake_native_samples_never_yield_valid_always_one_adherence_labels(tmp_path: Path) -> None:
+    """Auto-derived instructions must not become self-confirming supervision.
+
+    The instruction text and the label are derived from the same waypoints, so a
+    valid (masked-in) adherence target would be 1 by construction.  Native
+    samples must therefore expose a neutral target with the mask disabled, even
+    when the trajectory demonstrably matches the instruction.
+    """
+    index, manifest = _raw_scene(tmp_path)
+    dataset = NuScenesTemporalDataset(index, manifest, "train", ModelConfig(image_height=16, image_width=16, geometry=GeometryConfig((-2,2,1),(-2,2,1))))
+    for position in range(len(dataset)):
+        item = dataset[position]
+        assert item.instruction in {"go straight", "turn left", "turn right", "slow down"}
+        assert not bool(item.instruction_adherence_mask.item()), "native adherence supervision must stay masked out"
+        assert float(item.instruction_adherence_targets.item()) == 0.0
+        assert item.instruction_provenance == "trajectory_heuristic"
+
+
+def test_collated_native_batches_keep_neutral_adherence_and_provenance(tmp_path: Path) -> None:
+    from drive_vla_world.data.collate import collate_model_batches
+
+    index, manifest = _raw_scene(tmp_path)
+    dataset = NuScenesTemporalDataset(index, manifest, "train", ModelConfig(image_height=16, image_width=16, geometry=GeometryConfig((-2,2,1),(-2,2,1))))
+    batch = collate_model_batches([dataset[0], dataset[1]])
+    assert batch.instruction_provenance == ("trajectory_heuristic", "trajectory_heuristic")
+    assert batch.instruction_adherence_mask.tolist() == [False, False]
+    assert batch.instruction_adherence_targets.tolist() == [0.0, 0.0]
 
 
 def test_raw_dataset_reports_missing_lidar_token_and_path(tmp_path: Path) -> None:

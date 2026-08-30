@@ -66,7 +66,7 @@ class Evaluator:
         if self.device.type == "cuda": torch.cuda.synchronize(self.device)
         return output,time.perf_counter()-started
 
-    def evaluate(self, data: Iterable[Any], *, output_dir: str | Path | None = None) -> dict[str, Any]:
+    def evaluate(self, data: Iterable[Any], *, output_dir: str | Path | None = None, extra_provenance: Mapping[str, Any] | None = None) -> dict[str, Any]:
         self.model.to(self.device).eval(); numerators: dict[str, float] = {}; denominators: dict[str, int] = {}; failures=[]; samples=0; latencies=[]; batch_sizes=[]
         if self.device.type == "cuda": torch.cuda.reset_peak_memory_stats(self.device)
         with torch.no_grad():
@@ -93,6 +93,8 @@ class Evaluator:
         failures.sort(key=lambda f: (-(f["ade"] or 0), -(f["collision_proxy"] or 0), f["dynamic_iou"] if f["dynamic_iou"] is not None else 1))
         timing={"device":str(self.device),"timer":"perf_counter_cuda_synchronized" if self.device.type=="cuda" else "perf_counter","warmup_steps":self.warmup_steps,"batch_sizes":batch_sizes,"measured_batches":len(latencies)}
         result={"source":self.source,"split_manifest_hash":self.split_manifest_hash,"checkpoint_hash":self.checkpoint_hash,"sample_count":samples,"timing_protocol":timing,"metrics":metrics,"failures":failures[:25]}
+        if extra_provenance:
+            result["provenance"] = dict(extra_provenance)
         if output_dir:
             path=Path(output_dir); path.mkdir(parents=True, exist_ok=True); (path/"evaluation.json").write_text(json.dumps(result,indent=2),encoding="utf-8"); (path/"failure_records.json").write_text(json.dumps(result["failures"],indent=2),encoding="utf-8")
         return result

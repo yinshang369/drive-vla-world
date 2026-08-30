@@ -38,7 +38,7 @@ def _sample(value: Any, index: int) -> Any:
     if isinstance(value, torch.Tensor): return value[index:index + 1]
     if isinstance(value, Mapping): return {name: _sample(item, index) for name, item in value.items()}
     if isinstance(value, list): return [_sample(item, index) for item in value]
-    if isinstance(value, tuple): return (value[index],) if value and isinstance(value[0], str) else tuple(_sample(item, index) for item in value)
+    if isinstance(value, tuple): return (value[index],) if value and isinstance(value[0], (str, dict)) else tuple(_sample(item, index) for item in value)
     if is_dataclass(value): return type(value)(**{key: _sample(getattr(value, key), index) for key in value.__dataclass_fields__})
     return value
 
@@ -66,8 +66,9 @@ class Evaluator:
         if self.device.type == "cuda": torch.cuda.synchronize(self.device)
         return output,time.perf_counter()-started
 
-    def evaluate(self, data: Iterable[Any], *, output_dir: str | Path | None = None, extra_provenance: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    def evaluate(self, data: Iterable[Any], *, output_dir: str | Path | None = None, extra_provenance: Mapping[str, Any] | None = None, replay_samples: int = 0) -> dict[str, Any]:
         self.model.to(self.device).eval(); numerators: dict[str, float] = {}; denominators: dict[str, int] = {}; failures=[]; samples=0; latencies=[]; batch_sizes=[]
+        replay_batches=[]; replay_outputs=[]; replay_reports=[]
         if self.device.type == "cuda": torch.cuda.reset_peak_memory_stats(self.device)
         with torch.no_grad():
             for index, original in enumerate(data):
@@ -83,6 +84,8 @@ class Evaluator:
                     single = compute_metrics(_sample(output, item), _sample(batch, item), geometry=self.geometry).metrics
                     ade=single.get("ade"); collision=single.get("collision_proxy_rate"); dynamic=[v.value for k,v in single.items() if k.startswith("dynamic_iou/") and v.value is not None]
                     failures.append({"scene_token": scenes[item], "sample_token": tokens[item], "ade": ade.value if ade else None, "collision_proxy": collision.value if collision else None, "dynamic_iou": min(dynamic) if dynamic else None})
+                    if len(replay_batches) < replay_samples:
+                        replay_batches.append(_sample(batch, item)); replay_outputs.append(_sample(output, item)); replay_reports.append(single)
         metrics={}
         for name, numerator in numerators.items():
             denominator=denominators[name]; value=None if denominator == 0 else numerator/denominator
@@ -95,6 +98,23 @@ class Evaluator:
         result={"source":self.source,"split_manifest_hash":self.split_manifest_hash,"checkpoint_hash":self.checkpoint_hash,"sample_count":samples,"timing_protocol":timing,"metrics":metrics,"failures":failures[:25]}
         if extra_provenance:
             result["provenance"] = dict(extra_provenance)
+        if output_dir and replay_samples:
+            from drive_vla_world.evaluation.replay import write_replay_artifacts
+
+            occupancy = getattr(replay_batches[0], "occupancy_targets", None) if replay_batches else None
+            replay_index = write_replay_artifacts(
+                output_dir,
+                source=self.source,
+                config_hash=self.checkpoint_hash,
+                batches=replay_batches,
+                outputs=replay_outputs,
+                reports=replay_reports,
+                horizons=int(occupancy.shape[1]) if occupancy is not None else 1,
+                limit=replay_samples,
+                geometry=self.geometry,
+                instruction_provenance=str((extra_provenance or {}).get("instruction_provenance", "trajectory_heuristic")),
+            )
+            result["replay_index"] = str(replay_index)
         if output_dir:
             path=Path(output_dir); path.mkdir(parents=True, exist_ok=True); (path/"evaluation.json").write_text(json.dumps(result,indent=2),encoding="utf-8"); (path/"failure_records.json").write_text(json.dumps(result["failures"],indent=2),encoding="utf-8")
         return result

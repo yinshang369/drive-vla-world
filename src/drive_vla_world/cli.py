@@ -351,9 +351,10 @@ def _run_native_ablations(root: Path, output: Path, max_steps: int, requested: M
 
 
 @app.command()
-def evaluate(run: Path = typer.Option(..., "--run"), split: str = typer.Option("val", "--split")) -> None:
+def evaluate(run: Path = typer.Option(..., "--run"), split: str = typer.Option("val", "--split"), replay_samples: int = typer.Option(4, "--replay-samples")) -> None:
     """Reload a complete run and execute source-labelled evaluation."""
     if split not in {"val", "test"}: raise typer.BadParameter("split must be val or test; final metrics never reuse training samples")
+    if replay_samples < 0: raise typer.BadParameter("replay-samples must be non-negative")
     config_path=run/"config.json"; eligible_path=run/"eligible_manifest.json"; checkpoint=run/"checkpoint.pt"
     try:
         wrapper=json.loads(config_path.read_text(encoding="utf-8")); config=wrapper["config"]
@@ -392,7 +393,7 @@ def evaluate(run: Path = typer.Option(..., "--run"), split: str = typer.Option("
     else: raise typer.BadParameter("run source is unsupported")
     model=DriveVLAWorld(model_config,pretrained_backbone=False,feature_channels=feature_channels)
     evaluator=Evaluator.from_checkpoint(model,checkpoint,config,source=source,split_manifest=eligible_path,device=str(config.get("device","cpu")),warmup_steps=int(config.get("evaluation_warmup_steps",0)))
-    report=evaluator.evaluate(batches,output_dir=run,extra_provenance=extra_provenance)
+    report=evaluator.evaluate(batches,output_dir=run,extra_provenance=extra_provenance,replay_samples=replay_samples)
     summary=f"# Evaluation report\n\n- Source: `{source}`\n- Evaluation split: `{extra_provenance['evaluation_split']}`\n- Samples: {report['sample_count']}\n- Checkpoint: `{report['checkpoint_hash']}`\n- Eligible manifest: `{report['split_manifest_hash']}`\n- Timing: `{report['timing_protocol']['timer']}` on `{report['timing_protocol']['device']}`\n\n`instruction_consistency_rate` compares the input instruction with the behaviour implied by predicted waypoints; it is not an independent navigation success rate.\n"
     (run/"evaluation_report.md").write_text(summary,encoding="utf-8")
     typer.echo(f"evaluated source={source} split={extra_provenance['evaluation_split']} samples={report['sample_count']}")

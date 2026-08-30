@@ -73,4 +73,21 @@ def collate_model_batches(items: Sequence[object]) -> ModelBatch:
         scene_tokens=identities("scene_tokens", "scene_token"),
         sample_tokens=identities("sample_tokens", "sample_token"),
         content_hashes=identities("content_hashes", "content_hash"),
-        instruction_provenance=identities("instruction_provenance", "instruction_provenance"))
+        instruction_provenance=identities("instruction_provenance", "instruction_provenance"),
+        camera_paths=camera_paths(unbatched, items))
+
+
+def camera_paths(unbatched: bool, items: Sequence[object]) -> tuple | None:
+    """Carry per-item camera path mappings for replay artifacts, or None."""
+    if unbatched:
+        values = [getattr(item, "current_camera_paths", None) for item in items]
+    else:
+        groups = [getattr(item, "camera_paths", None) for item in items]
+        if any(group is None for group in groups):
+            return None
+        values = [entry for group in groups for entry in group]
+    if all(value is None for value in values):
+        return None
+    if any(value is None for value in values):
+        raise ValueError("camera_paths must be present for every item or none")
+    return tuple(dict(value) for value in values)

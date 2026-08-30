@@ -1,7 +1,7 @@
 """Validated tensor contracts shared by data loading and model code."""
 
 from dataclasses import dataclass, replace
-from typing import Optional, Tuple
+from typing import Mapping, Optional, Tuple
 
 import torch
 from torch import Tensor
@@ -123,6 +123,9 @@ class ModelBatch:
     sample_tokens: Optional[Tuple[str, ...]] = None
     content_hashes: Optional[Tuple[str, ...]] = None
     instruction_provenance: Optional[Tuple[str, ...]] = None
+    # Per-item, per-camera data-root-relative paths for replay artifacts; the
+    # tensors above remain the only model inputs.
+    camera_paths: Optional[Tuple[Optional[Mapping[str, str]], ...]] = None
 
     def __post_init__(self) -> None:
         batch, steps = self.cameras.images.shape[:2]
@@ -166,6 +169,13 @@ class ModelBatch:
                     "instruction_provenance must contain one documented value per batch item: "
                     + ", ".join(sorted(INSTRUCTION_PROVENANCE))
                 )
+        if self.camera_paths is not None:
+            paths = self.camera_paths
+            if not isinstance(paths, tuple) or len(paths) != batch or any(
+                item is not None and (not isinstance(item, Mapping) or any(not isinstance(key, str) or not isinstance(value, str) for key, value in item.items()))
+                for item in paths
+            ):
+                raise ValueError("camera_paths must provide one optional string mapping per batch item")
 
     def _validate_supervision(self, batch: int, steps: int) -> None:
         for name in ("occupancy_targets", "depth_targets", "waypoint_targets", "collision_targets", "instruction_adherence_targets"):

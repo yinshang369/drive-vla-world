@@ -1,10 +1,25 @@
+# Local runtime artifacts, experiments, and virtual envs are never committed.
+runtime/
+eval_results/
 .worktrees/
 .superpowers/
-runtime/
-__pycache__/
+.task5*/
 *.py[cod]
+__pycache__/
 .pytest_cache/
 .venv/
 *.egg-info/
 node_modules/
 frontend/dist/
+frontend/node_modules/
+dist/
+
+# Real data and heavy binaries never enter the repository.
+*.pcd.bin
+*.pt
+*.pth
+*.onnx
+*.ckpt
+/models/
+/data/
+/nuscenes/

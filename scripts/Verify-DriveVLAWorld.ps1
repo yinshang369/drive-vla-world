@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
     [ValidateRange(1, 65535)][int]$Port = 8420,
+    [string]$Python = $(if ($env:DVW_PYTHON) { $env:DVW_PYTHON } else { 'python' }),
     [switch]$SkipFrontend,
     [switch]$SkipWheel
 )
@@ -8,8 +9,8 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$python = (Get-Command python -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
-if (-not $python) { throw 'python was not found on PATH.' }
+$python = if (Test-Path -LiteralPath $Python -PathType Leaf) { [IO.Path]::GetFullPath($Python) } else { (Get-Command $Python -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source }
+if (-not $python) { throw "python executable '$Python' was not found." }
 $env:PYTHONPATH = "src"
 
 function Assert-Step([string]$Name, [scriptblock]$Step) {
@@ -35,7 +36,7 @@ try {
     Assert-Step 'Backend/API security tests (tests/api)' { $env:PYTHONPATH = 'src'; & $python -m pytest tests/api -q -p no:cacheprovider --basetemp (Join-Path $env:TEMP 'dvw-verify-api') }
 
     Assert-Step 'Start -> health -> stop smoke' {
-        & (Join-Path $PSScriptRoot 'Start-DriveVLAWorld.ps1') -Port $Port
+        & (Join-Path $PSScriptRoot 'Start-DriveVLAWorld.ps1') -Port $Port -Python $python
         try {
             $health = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/health" -Method Get -TimeoutSec 5
             if ($health.status -ne 'ok') { throw 'health endpoint did not report ok.' }
